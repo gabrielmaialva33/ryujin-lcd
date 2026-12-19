@@ -142,6 +142,21 @@ slot without `--force`.
 
 ## Desktop app
 
+<p align="center">
+  <img src="docs/images/app-files.png" width="100%" alt="The Display page of ryujin-app: a drawing of the panel previewing GIF slot 4 on the left with brightness, coolant 36.3 °C and pump speeds below it; on the right the Animation, Your files, Clock and Sensors modes, a grid of 16 GIF slots with thumbnails and their state, and a footer saying Show GIF slot 4 with Revert and Apply.">
+</p>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/app-clock.png" alt="Clock mode: 24-hour and 12-hour tiles drawn as small panels, the 12-hour one selected and previewed on the panel drawing, ready to apply."></td>
+<td width="50%"><img src="docs/images/app-sensors.png" alt="Sensor page: the panel drawing previews CPU, GPU and RAM lines; the form sets when to show the page, the idle screen, three sensor lines with presets, and the temperature limits."></td>
+</tr>
+<tr>
+<td align="center"><sub>Clock: pick a format, see it on the panel drawing, then apply</sub></td>
+<td align="center"><sub>Sensor page: the lines <code>ryujin run</code> shows, with a live preview</sub></td>
+</tr>
+</table>
+
 For a window instead of the command line, follow the USB access step above. With Rust 1.95 or newer
 and OpenGL on Wayland or X11:
 
@@ -318,7 +333,7 @@ corrects the text above it.
 | `src/sensors.rs`, `src/media.rs`, `src/config.rs` | Readings, image conversion, the configuration file |
 | `src/pending.rs`, `src/lock.rs` | Unfinished uploads; one `ryujin run` per user |
 | `contrib/` | The udev rule, the systemd user unit and the default configuration |
-| `docs/` | The protocol and the README's images |
+| `docs/` | The protocol, the README's images and the app screenshots |
 
 </details>
 
