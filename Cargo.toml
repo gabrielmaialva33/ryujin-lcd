@@ -1,0 +1,44 @@
+[workspace]
+members = ["app"]
+resolver = "3"
+
+[package]
+name = "ryujin-lcd"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Drive the ASUS ROG Ryujin III LCD from Linux, without Armoury Crate"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "ryujin"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+ctrlc = { version = "3.5.4", features = ["termination"] }
+gif = "0.14.2"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+jiff = "0.2"
+jpeg-encoder = "0.7"
+nusb = "0.2.9"
+nvml-wrapper = "0.13.0"
+rustix = { version = "1.1.6", features = ["event", "fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+strip = true
