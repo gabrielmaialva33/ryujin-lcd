@@ -26,10 +26,8 @@ use worker::{Action, Job, Kind, Outcome, Prepared, Status};
 const REFRESH: Duration = Duration::from_secs(10);
 const TOAST: Duration = Duration::from_secs(4);
 
-const SECTIONS: [(Section, &str); 4] = [
-    (Section::Screen, "Screen"),
-    (Section::Slots, "Stored files"),
-    (Section::Upload, "Upload"),
+const SECTIONS: [(Section, &str); 2] = [
+    (Section::Display, "Display"),
     (Section::Settings, "Sensor page"),
 ];
 
@@ -45,8 +43,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("ryujin-app")
             .with_icon(window_icon())
-            .with_inner_size([1080.0, 780.0])
-            .with_min_inner_size([920.0, 660.0]),
+            .with_inner_size([1200.0, 820.0])
+            .with_min_inner_size([1060.0, 720.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -83,10 +81,36 @@ fn window_icon() -> egui::IconData {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
-    Screen,
-    Slots,
-    Upload,
+    Display,
     Settings,
+}
+
+/// What the panel can show, as the Display page groups it.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Rog,
+    Files,
+    Clock,
+    Sensors,
+}
+
+impl Mode {
+    fn of(screen: Screen) -> Self {
+        match screen {
+            Screen::Gif(_) | Screen::Picture => Self::Files,
+            Screen::Clock => Self::Clock,
+            Screen::Sensors => Self::Sensors,
+            Screen::Rog | Screen::Other(_) => Self::Rog,
+        }
+    }
+}
+
+/// Something picked on the Display page and previewed, not yet on the panel.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pick {
+    Rog,
+    Clock(bool),
+    Stored(Media, u8),
 }
 
 enum Notice {
@@ -102,6 +126,8 @@ struct App {
     doing: (String, String),
     /// The slot the running job stores to or deletes, if any.
     effect: Option<(Media, u8, bool)>,
+    /// The running job came from Apply, so the preview is done with once it succeeds.
+    applying: bool,
     next_read: Instant,
     read_at: Option<Instant>,
     daemon: bool,
@@ -111,13 +137,17 @@ struct App {
     section: Section,
     brightness: u8,
     dragging: bool,
-    h24: bool,
+    /// The mode picked on the Display page; without one it follows the panel.
+    mode: Option<Mode>,
+    pick: Option<Pick>,
+    /// The clock format this window last put on the panel; the cooler does not report it.
+    clock_shown: Option<bool>,
     library: Media,
     selected: Option<u8>,
+    /// A converted file waiting for Apply, its first frame and the slot it goes to.
     file: Option<Prepared>,
     preview: Option<TextureHandle>,
     target: Option<u8>,
-    show_after: bool,
     confirm: Option<(String, String, Action)>,
     settings: anyhow::Result<Settings>,
     /// What the slots hold, from the copies kept of stored files.
@@ -137,22 +167,24 @@ impl App {
             job: None,
             doing: Default::default(),
             effect: None,
+            applying: false,
             next_read: Instant::now(),
             read_at: None,
             daemon: false,
             status: None,
             offline: None,
             notice: None,
-            section: Section::Screen,
+            section: Section::Display,
             brightness: 0,
             dragging: false,
-            h24: true,
+            mode: None,
+            pick: None,
+            clock_shown: None,
             library: Media::Gif,
             selected: None,
             file: None,
             preview: None,
             target: None,
-            show_after: true,
             confirm: None,
             settings: Settings::load(),
             gallery: Gallery::new(),
@@ -179,16 +211,37 @@ impl App {
             Action::Delete(media, slot) => Some((*media, *slot, false)),
             _ => None,
         };
+        if let Action::Clock(h24) = action {
+            self.clock_shown = Some(h24);
+        }
         match Job::start(action, self.quit.clone()) {
             Ok(job) => self.job = Some(job),
             Err(e) => self.notice = Some(Notice::Failed(format!("{e:#}"))),
         }
     }
 
+    /// Starts what Apply stands for; the preview is dropped once it is on the panel.
+    fn apply(&mut self, action: Action) {
+        self.applying = true;
+        match confirmation(&action) {
+            Some((title, button)) => self.confirm = Some((title, button, action)),
+            None => self.start(action),
+        }
+    }
+
+    fn revert(&mut self) {
+        self.mode = None;
+        self.pick = None;
+        self.file = None;
+        self.preview = None;
+        self.target = None;
+    }
+
     fn finish(&mut self, ctx: &egui::Context, kind: Kind, result: anyhow::Result<Outcome>) {
         if matches!(kind, Kind::Upload | Kind::Command) {
             self.next_read = Instant::now();
         }
+        let applied = std::mem::take(&mut self.applying);
         match result {
             Ok(Outcome::Status(status)) => {
                 self.brightness = status.brightness;
@@ -229,14 +282,28 @@ impl App {
                     let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba);
                     ctx.load_texture("preview", image, TextureOptions::LINEAR)
                 });
+                self.library = file.media;
+                // An empty slot picked before the file came in is where it goes.
+                self.target = self
+                    .selected
+                    .filter(|&slot| {
+                        self.status
+                            .as_ref()
+                            .is_some_and(|s| !s.storage.is_used(file.media, slot))
+                    })
+                    .filter(|_| self.library == file.media);
                 self.file = Some(file);
+                self.mode = Some(Mode::Files);
+                self.pick = None;
             }
             Ok(Outcome::Done) => {
-                // The copy of a stored file shows up with the next reading, which comes right away.
-                if let Some((_, _, true)) = self.effect.take() {
-                    self.preview = None;
-                    self.file = None;
-                    self.target = None;
+                if let Some((media, slot, false)) = self.effect.take()
+                    && self.pick == Some(Pick::Stored(media, slot))
+                {
+                    self.pick = None;
+                }
+                if applied {
+                    self.revert();
                 }
                 let done = std::mem::take(&mut self.doing.1);
                 if !done.is_empty() {
@@ -276,6 +343,31 @@ impl App {
             .collect();
     }
 
+    /// The mode the Display page is on: the one picked, else what the panel shows.
+    fn shown_mode(&self) -> Mode {
+        if self.file.is_some() {
+            return Mode::Files;
+        }
+        self.mode
+            .or_else(|| self.status.as_ref().map(|s| Mode::of(s.screen)))
+            .unwrap_or(Mode::Rog)
+    }
+
+    /// What Apply would do now, if anything.
+    fn pending(&self) -> Option<Action> {
+        let status = self.status.as_ref()?;
+        if let Some(file) = &self.file {
+            let (slot, replace) = destination(&status.storage, file.media, self.target)?;
+            return Some(Action::Store {
+                file: file.clone(),
+                slot,
+                replace,
+                show: true,
+            });
+        }
+        pick_action(self.pick?, status, self.clock_shown)
+    }
+
     // --- layout ----------------------------------------------------------------
 
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -304,7 +396,7 @@ impl App {
                 ui.label(RichText::new("Looking for the cooler").color(DIM));
             }
         }
-        ui.add_space(22.0);
+        ui.add_space(24.0);
         for (key, (section, label)) in SECTIONS.into_iter().enumerate() {
             let item = nav_item(ui, label, self.section == section)
                 .on_hover_text(format!("Ctrl+{}", key + 1));
@@ -336,50 +428,71 @@ impl App {
         });
     }
 
-    fn hero(&mut self, ui: &mut Ui) {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 32.0;
-            let content = match &self.status {
-                None => mirror::Content::Offline,
-                Some(status) => mirror::Content::Screen {
-                    screen: status.screen,
-                    brightness: status.brightness,
-                    page: &self.page,
-                    file: match status.screen {
-                        Screen::Gif(slot) => animate(ui, &self.gallery, Media::Gif, slot),
-                        _ => None,
-                    },
-                },
-            };
-            mirror::show(ui, &content);
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                match (&self.status, &self.offline) {
-                    (Some(status), _) => self.readings(ui, status),
-                    (None, Some(error)) => offline(ui, error),
-                    (None, None) => {
-                        ui.label(RichText::new("Reading the cooler…").color(DIM));
-                    }
+    /// The panel on the left: what it shows, or the preview of what was picked.
+    fn panel_column(&mut self, ui: &mut Ui) -> Option<Action> {
+        let mut action = None;
+        let (content, previewing) = self.panel_content(ui);
+        mirror::show(ui, &content);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
+            let (dot, text) = match (&self.status, previewing) {
+                (None, _) => (FAINT, "No cooler".to_owned()),
+                (Some(_), Some(text)) => (ACCENT, text),
+                (Some(status), None) => {
+                    (DIM, format!("On the panel: {}", screen_name(status.screen)))
                 }
+            };
+            ui.painter().circle_filled(rect.center(), 4.0, dot);
+            ui.label(RichText::new(text).color(TEXT));
+        });
+        let Some(status) = &self.status else {
+            ui.add_space(16.0);
+            match &self.offline {
+                Some(error) => offline(ui, error),
+                None => {
+                    ui.label(RichText::new("Reading the cooler…").color(DIM));
+                }
+            }
+            return None;
+        };
+        ui.add_space(24.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Brightness").color(DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{}%", self.brightness))
+                        .font(theme::mono(15.0))
+                        .color(TEXT),
+                );
             });
         });
-    }
-
-    fn readings(&self, ui: &mut Ui, status: &Status) {
+        ui.spacing_mut().slider_width = mirror::size().x;
+        let slider = ui
+            .add_enabled(
+                self.job.is_none(),
+                egui::Slider::new(&mut self.brightness, 0..=100).show_value(false),
+            )
+            .on_hover_text("Applies when you let go.");
+        let down = slider.is_pointer_button_down_on() || slider.dragged();
+        if !down && (self.dragging || slider.changed()) {
+            action = Some(Action::Brightness(self.brightness));
+        }
+        self.dragging = down;
+        ui.add_space(24.0);
         let water = status.coolant.temperature;
         let limit = self.hot.water;
-        ui.label(RichText::new(format!("{} on the panel", screen_name(status.screen))).color(DIM));
-        ui.add_space(8.0);
         ui.label(RichText::new("Coolant").color(DIM));
         ui.label(
             RichText::new(format!("{water:.1} °C"))
-                .font(theme::mono(44.0))
+                .font(theme::mono(36.0))
                 .color(heat_color(water, limit, ACCENT)),
         );
         gauge(ui, water, limit);
-        ui.add_space(18.0);
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 36.0;
+            ui.spacing_mut().item_spacing.x = 32.0;
             for (label, value) in [
                 ("Pump", status.coolant.pump_rpm),
                 ("Pump fan", status.coolant.fan_rpm),
@@ -390,7 +503,7 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(
                             RichText::new(value.to_string())
-                                .font(theme::mono(24.0))
+                                .font(theme::mono(22.0))
                                 .color(TEXT),
                         );
                         ui.label(RichText::new("rpm").color(DIM));
@@ -398,268 +511,433 @@ impl App {
                 });
             }
         });
-    }
-
-    fn screen_view(&mut self, ui: &mut Ui) -> Option<Action> {
-        let status = self.status.as_ref()?;
-        let mut action = None;
-        ui.heading("Show on the panel");
-        ui.horizontal(|ui| {
-            if choice(ui, "ROG animation", status.screen == Screen::Rog).clicked() {
-                action = Some(Action::Rog);
-            }
-            if choice(ui, "Clock", status.screen == Screen::Clock).clicked() {
-                action = Some(Action::Clock(self.h24));
-            }
-            ui.checkbox(&mut self.h24, "24-hour clock");
-        });
-        ui.label(
-            RichText::new("Your own files are under Stored files.")
-                .color(DIM)
-                .small(),
-        );
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            ui.heading("Brightness");
-            ui.label(
-                RichText::new(format!("{}%", self.brightness))
-                    .font(theme::mono(17.0))
-                    .color(TEXT),
-            );
-        });
-        ui.spacing_mut().slider_width = (ui.available_width() - 20.0).min(520.0);
-        let response = ui.add(egui::Slider::new(&mut self.brightness, 0..=100).show_value(false));
-        let down = response.is_pointer_button_down_on() || response.dragged();
-        if !down && (self.dragging || response.changed()) {
-            action = Some(Action::Brightness(self.brightness));
-        }
-        self.dragging = down;
         action
     }
 
-    fn slots_view(&mut self, ui: &mut Ui) -> Option<Action> {
+    /// What the drawing of the panel shows, and the caption when it is a preview.
+    fn panel_content<'a>(&'a self, ui: &Ui) -> (mirror::Content<'a>, Option<String>) {
+        let Some(status) = &self.status else {
+            return (mirror::Content::Offline, None);
+        };
+        let content = |screen, file, h24| mirror::Content::Screen {
+            screen,
+            brightness: self.brightness,
+            page: &self.page,
+            file,
+            h24,
+        };
+        let h24 = self.clock_shown.unwrap_or(true);
+        if self.section == Section::Settings {
+            let caption = "Preview of the sensor page".to_owned();
+            return (content(Screen::Sensors, None, h24), Some(caption));
+        }
+        if let Some(file) = &self.file {
+            let screen = match file.media {
+                Media::Gif => Screen::Gif(SLOTS),
+                Media::Jpg => Screen::Picture,
+            };
+            let caption = "Preview of the new file".to_owned();
+            return (content(screen, self.preview.as_ref(), h24), Some(caption));
+        }
+        let previewing = self.pending().is_some();
+        match (self.pick, self.mode) {
+            (Some(pick), _) if previewing => {
+                let caption = Some(format!("Preview: {}", pick_name(pick)));
+                let content = match pick {
+                    Pick::Rog => content(Screen::Rog, None, h24),
+                    Pick::Clock(format) => content(Screen::Clock, None, format),
+                    Pick::Stored(Media::Gif, slot) => content(
+                        Screen::Gif(slot),
+                        animate(ui, &self.gallery, Media::Gif, slot),
+                        h24,
+                    ),
+                    Pick::Stored(Media::Jpg, slot) => {
+                        content(Screen::Picture, self.gallery.still(Media::Jpg, slot), h24)
+                    }
+                };
+                (content, caption)
+            }
+            (_, Some(Mode::Sensors)) if status.screen != Screen::Sensors => (
+                content(Screen::Sensors, None, h24),
+                Some("Preview of the sensor page".to_owned()),
+            ),
+            _ => {
+                let file = match status.screen {
+                    Screen::Gif(slot) => animate(ui, &self.gallery, Media::Gif, slot),
+                    _ => None,
+                };
+                (content(status.screen, file, h24), None)
+            }
+        }
+    }
+
+    fn display_view(&mut self, ui: &mut Ui) -> Option<Action> {
         let status = self.status.as_ref()?;
         let mut action = None;
+        ui.label(
+            RichText::new("What the panel shows")
+                .font(theme::bold(20.0))
+                .color(TEXT),
+        );
+        ui.add_space(12.0);
+        let before = self.shown_mode();
+        let mut mode = before;
+        theme::segmented(
+            ui,
+            &mut mode,
+            &[
+                (Mode::Rog, "Animation"),
+                (Mode::Files, "Your files"),
+                (Mode::Clock, "Clock"),
+                (Mode::Sensors, "Sensors"),
+            ],
+        );
+        if mode != before {
+            self.file = None;
+            self.preview = None;
+            self.target = None;
+            self.mode = Some(mode);
+            self.pick = match mode {
+                Mode::Rog => Some(Pick::Rog),
+                Mode::Clock => Some(Pick::Clock(self.clock_shown.unwrap_or(true))),
+                Mode::Files => self.selected.and_then(|slot| {
+                    status
+                        .storage
+                        .is_used(self.library, slot)
+                        .then_some(Pick::Stored(self.library, slot))
+                }),
+                Mode::Sensors => None,
+            };
+        }
+        ui.add_space(20.0);
         let mut adopt = None;
-        let busy = self.job.is_some();
-        ui.horizontal(|ui| {
-            ui.heading("Stored files");
-            ui.add_space(12.0);
-            let before = self.library;
-            theme::segmented(
-                ui,
-                &mut self.library,
-                &[(Media::Gif, "GIFs"), (Media::Jpg, "Pictures")],
-            );
-            if before != self.library {
-                self.selected = None;
-            }
-        });
-        ui.add_space(6.0);
-        let media = self.library;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 28.0;
-            ui.vertical(|ui| {
-                let picked = slot_grid(
-                    ui,
-                    vec2(112.0, 84.0),
-                    |slot| SlotLook::of(status, media, slot, &self.gallery),
-                    self.selected,
-                );
-                if picked.is_some() {
-                    self.selected = picked;
-                }
-            });
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width().min(300.0));
-                let Some(slot) = self.selected else {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Pick a slot to show it or delete it.").color(DIM));
-                    return;
-                };
-                let look = SlotLook::of(status, media, slot, &self.gallery);
-                ui.label(RichText::new(slot_name(media, slot)).font(theme::bold(22.0)));
-                ui.label(RichText::new(look.sentence()).color(DIM));
-                ui.add_space(8.0);
-                if look.used {
-                    if slot_picture(ui, &self.gallery, busy, media, slot, look.on_screen) {
-                        adopt = Some((media, slot));
-                    }
-                    ui.add_space(10.0);
-                }
-                if !look.used {
-                    if theme::secondary(ui, "Upload a file here").clicked() {
-                        self.target = Some(slot);
-                        self.section = Section::Upload;
-                    }
-                    return;
-                }
+        let mut browse = None;
+        match mode {
+            Mode::Rog => {
+                let current = self.pick.unwrap_or(Pick::Rog) == Pick::Rog;
                 ui.horizontal(|ui| {
-                    let show = if look.pending { "Show anyway" } else { "Show" };
-                    if !look.on_screen && theme::primary(ui, show).clicked() {
-                        action = Some(Action::Show(media, slot, look.pending));
-                    }
-                    let delete =
-                        ui.add_enabled_ui(!look.on_screen, |ui| theme::secondary(ui, "Delete…"));
-                    delete
-                        .response
-                        .on_disabled_hover_text("It is on screen. Show something else first.");
-                    if delete.inner.clicked() {
-                        action = Some(Action::Delete(media, slot));
+                    if option_tile(ui, "ROG animation", current, |p, r| {
+                        mirror::ring(p, r.center(), 0.5);
+                    })
+                    .clicked()
+                    {
+                        self.pick = Some(Pick::Rog);
                     }
                 });
+                ui.add_space(8.0);
+                ui.label(RichText::new("The animation built into the cooler.").color(DIM));
+            }
+            Mode::Clock => {
+                let picked = match self.pick {
+                    Some(Pick::Clock(format)) => format,
+                    _ => self.clock_shown.unwrap_or(true),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for (format, label) in [(true, "24-hour"), (false, "12-hour")] {
+                        let tile = option_tile(ui, label, picked == format, |p, r| {
+                            mirror::clock(p, r.center(), format, 0.42);
+                        });
+                        if tile.clicked() {
+                            self.pick = Some(Pick::Clock(format));
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("The cooler takes the time from this computer when you apply.")
+                        .color(DIM),
+                );
+            }
+            Mode::Sensors => {
+                ui.label("The sensor page shows the lines set under Sensor page.");
+                ui.label(
+                    RichText::new("`ryujin run` draws it and keeps its readings current.")
+                        .color(DIM),
+                );
+                ui.add_space(8.0);
+                if !self.daemon {
+                    ui.label(
+                        RichText::new(
+                            "ryujin run is off, so nothing would keep it current. Start it with \
+                             `systemctl --user start ryujin`.",
+                        )
+                        .color(AMBER),
+                    );
+                    ui.add_space(8.0);
+                }
+                if theme::secondary(ui, "Edit the lines").clicked() {
+                    self.section = Section::Settings;
+                }
+            }
+            Mode::Files => {
+                (adopt, browse, action) = self.files(ui);
+            }
+        }
+        ui.add_space(28.0);
+        ui.separator();
+        ui.add_space(12.0);
+        let pending = self.pending();
+        let (mut apply, mut store_only, mut revert) = (false, false, false);
+        ui.horizontal(|ui| {
+            let summary = match (&pending, mode) {
+                (Some(Action::Store { slot, replace, .. }), _) => {
+                    let media = self.library;
+                    if *replace {
+                        format!(
+                            "Replaces {} and shows the new file.",
+                            slot_name(media, *slot)
+                        )
+                    } else {
+                        format!("Stores it in {} and shows it.", slot_name(media, *slot))
+                    }
+                }
+                (Some(_), _) => "Apply to put the preview on the panel.".to_owned(),
+                (None, Mode::Sensors) => "`ryujin run` puts this page up, not this window.".into(),
+                (None, _) if self.file.is_some() => {
+                    "Every slot is in use: pick one to replace.".into()
+                }
+                (None, _) => "This is what the panel shows.".to_owned(),
+            };
+            ui.label(RichText::new(summary).color(DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.file.is_some() {
+                    "Store and show"
+                } else {
+                    "Apply"
+                };
+                apply = ui
+                    .add_enabled_ui(pending.is_some(), |ui| theme::primary(ui, label))
+                    .inner
+                    .on_hover_text("Ctrl+Enter")
+                    .clicked();
+                let dirty = self.file.is_some() || self.pick.is_some() || self.mode.is_some();
+                revert = ui
+                    .add_enabled_ui(dirty, |ui| theme::secondary(ui, "Revert"))
+                    .inner
+                    .on_hover_text("Esc")
+                    .clicked();
+                if matches!(pending, Some(Action::Store { .. })) {
+                    store_only = theme::secondary(ui, "Store only")
+                        .on_hover_text("Keeps the panel as it is")
+                        .clicked();
+                }
             });
         });
+        if revert {
+            self.revert();
+        } else if (apply || store_only)
+            && let Some(mut pending) = pending
+        {
+            if let Action::Store { show, .. } = &mut pending {
+                *show = !store_only;
+            }
+            action = Some(pending);
+            self.applying = true;
+        }
+        if self.daemon {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("ryujin run is on and takes the panel back when the machine is hot.")
+                    .color(DIM)
+                    .small(),
+            );
+        }
         if let Some(key) = adopt
             && let Some(path) = pick_file()
         {
             self.adopting = Some(key);
             return Some(Action::Prepare(path));
         }
+        if let Some(target) = browse
+            && let Some(path) = pick_file()
+        {
+            self.selected = target;
+            return Some(Action::Prepare(path));
+        }
         action
     }
 
-    fn upload_view(&mut self, ui: &mut Ui) -> Option<Action> {
-        let mut action = None;
-        ui.heading("Upload a GIF or a picture");
-        let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 28.0;
-            let (rect, zone) =
-                ui.allocate_exact_size(vec2(WIDTH as f32, HEIGHT as f32), Sense::click());
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, CornerRadius::same(6), Color32::BLACK);
-            match &self.preview {
-                Some(texture) => {
-                    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                    painter.image(texture.id(), rect, uv, Color32::WHITE);
-                }
-                None => {
-                    let c = rect.center();
-                    painter.text(
-                        c - vec2(0.0, 10.0),
-                        Align2::CENTER_CENTER,
-                        "Drop a file here",
-                        theme::bold(17.0),
-                        TEXT,
-                    );
-                    painter.text(
-                        c + vec2(0.0, 16.0),
-                        Align2::CENTER_CENTER,
-                        "or click to choose one",
-                        theme::body(13.5),
-                        DIM,
-                    );
-                }
-            }
-            let edge = if hovering || zone.hovered() || zone.has_focus() {
-                ACCENT
-            } else {
-                LINE
-            };
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(6),
-                Stroke::new(1.5, edge),
-                StrokeKind::Inside,
-            );
-            if zone.clicked()
-                && let Some(path) = pick_file()
-            {
-                action = Some(Action::Prepare(path));
-            }
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width().min(340.0));
-                let Some(file) = &self.file else {
-                    ui.label("GIFs stay animated. PNG, JPEG, WebP and BMP become a picture.");
-                    ui.label(
-                        RichText::new(
-                            "Everything is cropped to 4:3 from the centre and scaled to 320 × 240.",
-                        )
-                        .color(DIM),
-                    );
-                    return;
-                };
-                let name = file.path.file_name().map_or_else(
-                    || file.path.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                ui.label(RichText::new(name).font(theme::bold(16.0)));
-                let kind = if file.media == Media::Gif {
-                    "GIF"
-                } else {
-                    "picture"
-                };
-                ui.label(
-                    RichText::new(format!(
-                        "A {kind} of {} KB, ready to store",
-                        file.data.len().div_ceil(1024)
-                    ))
-                    .color(DIM),
-                );
-                ui.add_space(8.0);
-                let Some(status) = &self.status else {
-                    ui.label(RichText::new("Connect the cooler to choose a slot.").color(AMBER));
-                    return;
-                };
-                let media = file.media;
-                let auto = status.storage.first_free(media);
-                let shown = self.target.or(auto);
-                ui.label(
-                    RichText::new(if media == Media::Gif {
-                        "GIF slot"
-                    } else {
-                        "Picture slot"
-                    })
-                    .color(DIM),
-                );
-                if let Some(slot) = slot_grid(
+    /// The stored files and the new one. Returns a slot to pick an original for, a request to
+    /// browse for a new file (with the slot it should go to), and an action.
+    #[allow(clippy::type_complexity)]
+    fn files(&mut self, ui: &mut Ui) -> (Option<(Media, u8)>, Option<Option<u8>>, Option<Action>) {
+        let (mut adopt, mut browse, mut action) = (None, None, None);
+        let Some(status) = &self.status else {
+            return (adopt, browse, action);
+        };
+        let busy = self.job.is_some();
+        ui.horizontal(|ui| {
+            let before = self.library;
+            if self.file.is_none() {
+                theme::segmented(
                     ui,
-                    vec2(46.0, 34.5),
-                    |slot| SlotLook::of(status, media, slot, &self.gallery),
-                    shown,
-                ) {
-                    self.target = Some(slot);
-                }
-                ui.checkbox(&mut self.show_after, "Show it when stored");
-                ui.add_space(6.0);
-                match destination(&status.storage, media, self.target) {
-                    None => {
-                        ui.label(
-                            RichText::new("Every slot is in use. Pick one to replace.")
-                                .color(AMBER),
-                        );
-                    }
-                    Some((slot, replace)) => {
-                        let label = format!(
-                            "{} {}",
-                            if replace { "Replace" } else { "Store in" },
-                            slot_name(media, slot)
-                        );
-                        let clicked = if replace {
-                            theme::danger(ui, &label).clicked()
-                        } else {
-                            theme::primary(ui, &label).clicked()
-                        };
-                        if clicked {
-                            self.target = Some(slot);
-                            action = Some(Action::Store {
-                                file: file.clone(),
-                                slot,
-                                replace,
-                                show: self.show_after,
-                            });
-                        }
-                    }
-                }
-                ui.label(
-                    RichText::new("Keep liquidctl and OpenRGB closed while it uploads.")
-                        .color(DIM)
-                        .small(),
+                    &mut self.library,
+                    &[(Media::Gif, "GIFs"), (Media::Jpg, "Pictures")],
                 );
+            }
+            if before != self.library {
+                self.selected = None;
+                self.pick = None;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled_ui(!busy, |ui| theme::secondary(ui, "Upload file…"))
+                    .inner
+                    .on_hover_text("Ctrl+O, or drop a file on the window")
+                    .clicked()
+                {
+                    browse = Some(None);
+                }
             });
         });
-        action
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(format!(
+                "GIF, PNG, JPEG, WebP or BMP, cropped to 320 × 240 · {:.1} MB free",
+                status.storage.free_kb as f32 / 1024.0
+            ))
+            .color(DIM)
+            .small(),
+        );
+        ui.add_space(12.0);
+        let media = self.library;
+        let marked = match (&self.file, self.pick) {
+            (Some(file), _) => destination(&status.storage, file.media, self.target).map(|d| d.0),
+            (None, Some(Pick::Stored(m, slot))) if m == media => Some(slot),
+            _ => self.selected,
+        };
+        let grid = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
+            let picked = slot_grid(
+                ui,
+                vec2(96.0, 72.0),
+                |slot| SlotLook::of(status, media, slot, &self.gallery),
+                marked,
+            );
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width().min(260.0));
+                if let Some(file) = &self.file {
+                    let name = file.path.file_name().map_or_else(
+                        || file.path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    ui.label(RichText::new(name).font(theme::bold(16.0)));
+                    ui.label(
+                        RichText::new(format!(
+                            "A {} of {} KB",
+                            if file.media == Media::Gif {
+                                "GIF"
+                            } else {
+                                "picture"
+                            },
+                            file.data.len().div_ceil(1024)
+                        ))
+                        .color(DIM),
+                    );
+                    ui.add_space(8.0);
+                    match destination(&status.storage, file.media, self.target) {
+                        None => {
+                            ui.label(
+                                RichText::new("Every slot is in use. Pick one to replace.")
+                                    .color(AMBER),
+                            );
+                        }
+                        Some((slot, true)) => {
+                            ui.label(
+                                RichText::new(format!("Replaces {}", slot_name(media, slot)))
+                                    .color(AMBER),
+                            );
+                        }
+                        Some((slot, false)) => {
+                            ui.label(format!("Goes to {}", slot_name(media, slot)));
+                        }
+                    }
+                    ui.label(
+                        RichText::new("Pick another slot in the grid to change it.")
+                            .color(DIM)
+                            .small(),
+                    );
+                    return;
+                }
+                let Some(slot) = marked else {
+                    ui.label(RichText::new("Pick a file to preview it on the panel.").color(DIM));
+                    return;
+                };
+                let look = SlotLook::of(status, media, slot, &self.gallery);
+                ui.label(
+                    RichText::new(capitalized(&slot_name(media, slot))).font(theme::bold(16.0)),
+                );
+                ui.label(RichText::new(look.sentence()).color(DIM));
+                ui.add_space(10.0);
+                if !look.used {
+                    if ui
+                        .add_enabled_ui(!busy, |ui| theme::secondary(ui, "Upload here…"))
+                        .inner
+                        .clicked()
+                    {
+                        browse = Some(Some(slot));
+                    }
+                    return;
+                }
+                if look.file.is_none() {
+                    ui.label(
+                        RichText::new("No picture of it here: the cooler cannot send files back.")
+                            .color(DIM)
+                            .small(),
+                    );
+                    if ui
+                        .add_enabled_ui(!busy, |ui| theme::secondary(ui, "Pick its original…"))
+                        .inner
+                        .on_hover_text(
+                            "Choose the file that was stored here, to see it in this window. \
+                             Nothing is sent to the cooler.",
+                        )
+                        .clicked()
+                    {
+                        adopt = Some((media, slot));
+                    }
+                    ui.add_space(6.0);
+                }
+                let delete = ui.add_enabled_ui(!look.on_screen && !busy, |ui| {
+                    theme::secondary(ui, "Delete…")
+                });
+                delete
+                    .response
+                    .on_disabled_hover_text("It is on the panel. Show something else first.");
+                if delete.inner.clicked() {
+                    action = Some(Action::Delete(media, slot));
+                }
+            });
+            picked
+        });
+        if let Some(slot) = grid.inner {
+            if self.file.is_some() {
+                self.target = Some(slot);
+            } else {
+                self.selected = Some(slot);
+                self.pick = status
+                    .storage
+                    .is_used(media, slot)
+                    .then_some(Pick::Stored(media, slot));
+            }
+        }
+        (adopt, browse, action)
+    }
+
+    fn settings_view(&mut self, ui: &mut Ui) {
+        ui.label(
+            RichText::new("Sensor page")
+                .font(theme::bold(20.0))
+                .color(TEXT),
+        );
+        ui.add_space(12.0);
+        match &mut self.settings {
+            Ok(settings) => settings.ui(ui),
+            Err(e) => {
+                ui.colored_label(HEAT, format!("{e:#}"));
+            }
+        }
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
@@ -713,25 +991,18 @@ impl App {
         if let Some(path) = dropped
             && self.job.is_none()
         {
-            self.section = Section::Upload;
+            self.section = Section::Display;
             self.start(Action::Prepare(path));
         }
     }
-}
 
-impl App {
-    /// Ctrl+1 to Ctrl+4 switch sections, F5 or Ctrl+R reads the cooler, Ctrl+O picks a file.
+    /// Ctrl+1 and Ctrl+2 switch sections, F5 or Ctrl+R reads the cooler, Ctrl+O picks a file,
+    /// Ctrl+Enter applies and Esc reverts.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let pressed = |modifiers, key| {
             ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(modifiers, key)))
         };
-        let keys = [
-            egui::Key::Num1,
-            egui::Key::Num2,
-            egui::Key::Num3,
-            egui::Key::Num4,
-        ];
-        for (key, (section, _)) in keys.into_iter().zip(SECTIONS) {
+        for (key, (section, _)) in [egui::Key::Num1, egui::Key::Num2].into_iter().zip(SECTIONS) {
             if pressed(egui::Modifiers::COMMAND, key) {
                 self.section = section;
             }
@@ -741,10 +1012,23 @@ impl App {
         if refresh && !self.dragging {
             self.start(Action::Refresh);
         }
-        if pressed(egui::Modifiers::COMMAND, egui::Key::O) && self.job.is_none() {
-            self.section = Section::Upload;
+        if self.job.is_some() || self.confirm.is_some() {
+            return;
+        }
+        if pressed(egui::Modifiers::COMMAND, egui::Key::O) {
+            self.section = Section::Display;
             if let Some(path) = pick_file() {
                 self.start(Action::Prepare(path));
+            }
+        }
+        if self.section == Section::Display {
+            if pressed(egui::Modifiers::COMMAND, egui::Key::Enter)
+                && let Some(action) = self.pending()
+            {
+                self.apply(action);
+            }
+            if pressed(egui::Modifiers::NONE, egui::Key::Escape) {
+                self.revert();
             }
         }
     }
@@ -769,6 +1053,39 @@ impl App {
                     });
             });
     }
+
+    /// While a file is dragged over the window, says what dropping it does.
+    fn drop_hint(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let rect = ctx.content_rect().shrink(16.0);
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("drop"),
+        ));
+        painter.rect(
+            rect,
+            CornerRadius::same(14),
+            INK.gamma_multiply(0.88),
+            Stroke::new(2.0, ACCENT),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center() - vec2(0.0, 12.0),
+            Align2::CENTER_CENTER,
+            "Drop to preview it on the panel",
+            theme::bold(22.0),
+            TEXT,
+        );
+        painter.text(
+            rect.center() + vec2(0.0, 18.0),
+            Align2::CENTER_CENTER,
+            "Nothing is stored until you apply.",
+            theme::body(14.0),
+            DIM,
+        );
+    }
 }
 
 /// The frame of a stored file to draw now, asking for a repaint when the next one is due.
@@ -781,61 +1098,6 @@ fn animate<'a>(ui: &Ui, gallery: &'a Gallery, media: Media, slot: u8) -> Option<
     Some(texture)
 }
 
-/// The file a slot holds, playing, or a way to give it a picture. True when its original
-/// should be picked.
-fn slot_picture(
-    ui: &mut Ui,
-    gallery: &Gallery,
-    busy: bool,
-    media: Media,
-    slot: u8,
-    on_screen: bool,
-) -> bool {
-    let size = vec2(WIDTH as f32, HEIGHT as f32) * 0.75;
-    if let Some(texture) = animate(ui, gallery, media, slot) {
-        // The panel above already plays it; a second copy would only compete with it.
-        if !on_screen {
-            ui.add(
-                egui::Image::new(texture)
-                    .fit_to_exact_size(size)
-                    .corner_radius(CornerRadius::same(6)),
-            );
-        }
-        return false;
-    }
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), INK);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0, LINE),
-        StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center() - vec2(0.0, 10.0),
-        Align2::CENTER_CENTER,
-        "No picture of this file",
-        theme::bold(14.0),
-        TEXT,
-    );
-    painter.text(
-        rect.center() + vec2(0.0, 12.0),
-        Align2::CENTER_CENTER,
-        "The cooler cannot send it back.",
-        theme::body(12.5),
-        DIM,
-    );
-    ui.add_space(6.0);
-    ui.add_enabled_ui(!busy, |ui| theme::secondary(ui, "Pick its original…"))
-        .inner
-        .on_hover_text(
-            "Choose the file that was stored here, to see it in this window. \
-             Nothing is sent to the cooler.",
-        )
-        .clicked()
-}
-
 fn pick_file() -> Option<std::path::PathBuf> {
     rfd::FileDialog::new()
         .add_filter(
@@ -843,6 +1105,92 @@ fn pick_file() -> Option<std::path::PathBuf> {
             &["gif", "png", "jpg", "jpeg", "webp", "bmp"],
         )
         .pick_file()
+}
+
+/// What Apply does for a pick, or nothing when the panel already shows it.
+fn pick_action(pick: Pick, status: &Status, clock_shown: Option<bool>) -> Option<Action> {
+    match pick {
+        Pick::Rog => (status.screen != Screen::Rog).then_some(Action::Rog),
+        Pick::Clock(h24) => {
+            let same = status.screen == Screen::Clock && clock_shown == Some(h24);
+            (!same).then_some(Action::Clock(h24))
+        }
+        Pick::Stored(media, slot) => {
+            let shown = media == Media::Gif && status.screen == Screen::Gif(slot);
+            let pending = status.pending.contains(&(media, slot));
+            (status.storage.is_used(media, slot) && !shown)
+                .then_some(Action::Show(media, slot, pending))
+        }
+    }
+}
+
+fn pick_name(pick: Pick) -> String {
+    match pick {
+        Pick::Rog => "ROG animation".into(),
+        Pick::Clock(true) => "24-hour clock".into(),
+        Pick::Clock(false) => "12-hour clock".into(),
+        Pick::Stored(media, slot) => capitalized(&slot_name(media, slot)),
+    }
+}
+
+/// A choice drawn as a small panel, with its name below.
+fn option_tile(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    draw: impl FnOnce(&egui::Painter, Rect),
+) -> egui::Response {
+    let screen = vec2(160.0, 120.0);
+    let (rect, response) = ui.allocate_exact_size(screen + vec2(0.0, 28.0), Sense::click());
+    let tile = Rect::from_min_size(rect.min, screen);
+    let radius = CornerRadius::same(8);
+    let painter = ui.painter();
+    painter.rect_filled(tile, radius, Color32::BLACK);
+    draw(&painter.with_clip_rect(tile), tile);
+    mark(ui, tile, radius, selected, response.hovered());
+    theme::focus_ring(ui, tile, radius, &response);
+    ui.painter().text(
+        pos2(tile.center().x, tile.bottom() + 16.0),
+        Align2::CENTER_CENTER,
+        label,
+        if selected {
+            theme::bold(14.0)
+        } else {
+            theme::body(14.0)
+        },
+        if selected { TEXT } else { DIM },
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Selection by more than colour: an accent outline and a check badge.
+fn mark(ui: &Ui, rect: Rect, radius: CornerRadius, selected: bool, hovered: bool) {
+    let painter = ui.painter();
+    if selected {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            radius,
+            Stroke::new(2.0, ACCENT),
+            StrokeKind::Outside,
+        );
+        let c = rect.right_top() + vec2(-12.0, 12.0);
+        painter.circle_filled(c, 9.0, ACCENT);
+        painter.line_segment(
+            [c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.0)],
+            Stroke::new(2.0, INK),
+        );
+        painter.line_segment(
+            [c + vec2(-1.0, 3.0), c + vec2(4.5, -3.5)],
+            Stroke::new(2.0, INK),
+        );
+    } else if hovered {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            radius,
+            Stroke::new(1.0, DIM),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 impl eframe::App for App {
@@ -914,40 +1262,52 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(32, 28)),
             )
             .show(ui, |ui| {
-                // Long lines and far-apart controls are hard to follow on a wide window.
-                ui.set_max_width(1040.0);
-                self.hero(ui);
-                ui.add_space(26.0);
-                let action = egui::ScrollArea::vertical()
-                    .id_salt(self.section as u8)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_max_width(1040.0);
-                        if self.section == Section::Settings {
-                            match &mut self.settings {
-                                Ok(settings) => settings.ui(ui),
-                                Err(e) => {
-                                    ui.colored_label(HEAT, format!("{e:#}"));
-                                }
-                            }
-                            return None;
-                        }
-                        ui.add_enabled_ui(self.job.is_none(), |ui| match self.section {
-                            Section::Screen => self.screen_view(ui),
-                            Section::Slots => self.slots_view(ui),
-                            Section::Upload => self.upload_view(ui),
-                            Section::Settings => None,
-                        })
-                        .inner
+                let action = ui
+                    .horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 40.0;
+                        let left = ui
+                            .vertical(|ui| {
+                                ui.set_width(mirror::size().x);
+                                self.panel_column(ui)
+                            })
+                            .inner;
+                        let right = ui
+                            .vertical(|ui| {
+                                // Long lines and far-apart controls are hard to follow.
+                                ui.set_max_width(640.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt(self.section as u8)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| match self.section {
+                                        Section::Settings => {
+                                            self.settings_view(ui);
+                                            None
+                                        }
+                                        Section::Display => {
+                                            ui.add_enabled_ui(self.job.is_none(), |ui| {
+                                                self.display_view(ui)
+                                            })
+                                            .inner
+                                        }
+                                    })
+                                    .inner
+                            })
+                            .inner;
+                        left.or(right)
                     })
                     .inner;
                 if let Some(action) = action {
-                    match confirmation(&action) {
-                        Some((title, button)) => self.confirm = Some((title, button, action)),
-                        None => self.start(action),
+                    if std::mem::take(&mut self.applying) {
+                        self.apply(action);
+                    } else {
+                        match confirmation(&action) {
+                            Some((title, button)) => self.confirm = Some((title, button, action)),
+                            None => self.start(action),
+                        }
                     }
                 }
             });
+        self.drop_hint(ui.ctx());
         if let Some((title, button, _)) = &self.confirm {
             let mut accept = false;
             let mut cancel = false;
@@ -963,6 +1323,7 @@ impl eframe::App for App {
             });
             if cancel || modal.should_close() {
                 self.confirm = None;
+                self.applying = false;
             } else if accept && let Some((_, _, action)) = self.confirm.take() {
                 self.start(action);
             }
@@ -1033,7 +1394,7 @@ fn storage_meter(ui: &mut Ui, storage: &Storage) {
 /// The coolant between 20 and 60 °C, with the limit that turns `ryujin run` to the sensors.
 fn gauge(ui: &mut Ui, water: f64, limit: f64) {
     let (lo, hi) = (20.0, 60.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(300.0, 30.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let painter = ui.painter();
     let bar = Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
     let x = |v: f64| bar.left() + bar.width() * (((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32);
@@ -1084,23 +1445,6 @@ fn offline(ui: &mut Ui, error: &str) {
         )
         .color(DIM),
     );
-}
-
-fn choice(ui: &mut Ui, label: &str, current: bool) -> egui::Response {
-    let text = RichText::new(label).font(if current {
-        theme::bold(15.0)
-    } else {
-        theme::body(15.0)
-    });
-    let button = egui::Button::new(text)
-        .min_size(vec2(150.0, 44.0))
-        .fill(if current {
-            Color32::from_rgb(0x12, 0x3A, 0x46)
-        } else {
-            RISE
-        })
-        .stroke(Stroke::new(1.0, if current { ACCENT } else { RISE }));
-    ui.add(button)
 }
 
 /// How one slot is drawn and described.
@@ -1167,9 +1511,7 @@ fn slot_grid<'a>(
         }
         let painter = ui.painter();
         let pictured = l.file.is_some();
-        let edge = if l.on_screen {
-            Stroke::new(2.0, ACCENT)
-        } else if l.pending {
+        let edge = if l.pending {
             Stroke::new(2.0, AMBER)
         } else if l.used {
             Stroke::new(1.0, Color32::from_rgb(0x3A, 0x47, 0x57))
@@ -1177,21 +1519,7 @@ fn slot_grid<'a>(
             Stroke::new(1.0, Color32::from_rgb(0x1E, 0x26, 0x31))
         };
         painter.rect_stroke(rect, radius, edge, StrokeKind::Inside);
-        if selected == Some(slot) {
-            painter.rect_stroke(
-                rect.expand(3.0),
-                radius,
-                Stroke::new(1.5, TEXT),
-                StrokeKind::Outside,
-            );
-        } else if response.hovered() {
-            painter.rect_stroke(
-                rect.expand(2.0),
-                radius,
-                Stroke::new(1.0, DIM),
-                StrokeKind::Outside,
-            );
-        }
+        mark(ui, rect, radius, selected == Some(slot), response.hovered());
         theme::focus_ring(ui, rect, radius, &response);
         let big = tile.x > 60.0;
         let number_color = if l.used { TEXT } else { FAINT };
@@ -1384,6 +1712,45 @@ mod tests {
         assert_eq!(destination(&storage, Media::Jpg, Some(1)), Some((1, true)));
         assert_eq!(destination(&storage, Media::Gif, Some(SLOTS)), None);
         Ok(())
+    }
+
+    fn status(screen: Screen) -> Status {
+        let mut reply = [0; 27];
+        reply[4] = 1;
+        reply[23] = 0b11;
+        Status {
+            model: "test",
+            firmware: String::new(),
+            coolant: ryujin_lcd::protocol::Coolant {
+                temperature: 30.0,
+                pump_rpm: 0,
+                fan_rpm: 0,
+            },
+            screen,
+            brightness: 100,
+            storage: Storage::parse(&reply).unwrap(),
+            pending: vec![(Media::Gif, 1)],
+        }
+    }
+
+    #[test]
+    fn apply_does_nothing_for_what_the_panel_shows() {
+        let shows = |pick, screen, clock| pick_action(pick, &status(screen), clock).is_some();
+        assert!(!shows(Pick::Rog, Screen::Rog, None));
+        assert!(shows(Pick::Rog, Screen::Clock, None));
+        // The cooler does not say which clock format it shows, so only one put there counts.
+        assert!(shows(Pick::Clock(true), Screen::Clock, None));
+        assert!(!shows(Pick::Clock(true), Screen::Clock, Some(true)));
+        assert!(shows(Pick::Clock(false), Screen::Clock, Some(true)));
+        assert!(!shows(Pick::Stored(Media::Gif, 0), Screen::Gif(0), None));
+        assert!(
+            !shows(Pick::Stored(Media::Gif, 5), Screen::Rog, None),
+            "empty slot"
+        );
+        assert!(matches!(
+            pick_action(Pick::Stored(Media::Gif, 1), &status(Screen::Rog), None),
+            Some(Action::Show(Media::Gif, 1, true))
+        ));
     }
 
     #[test]

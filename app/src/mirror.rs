@@ -19,6 +19,8 @@ pub enum Content<'a> {
         /// The sensor page as `ryujin run` would draw it now.
         page: &'a [(String, String)],
         file: Option<&'a TextureHandle>,
+        /// How the clock is drawn; the cooler does not say which format it shows.
+        h24: bool,
     },
 }
 
@@ -28,7 +30,7 @@ pub fn size() -> eframe::egui::Vec2 {
     vec2(WIDTH as f32 + 2.0 * MARGIN, HEIGHT as f32 + 2.0 * MARGIN)
 }
 
-pub fn show(ui: &mut Ui, content: &Content) {
+pub fn show(ui: &mut Ui, content: &Content) -> Rect {
     let (rect, _) = ui.allocate_exact_size(size(), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect(
@@ -60,6 +62,7 @@ pub fn show(ui: &mut Ui, content: &Content) {
             brightness,
             page,
             file,
+            h24,
         } => {
             match (shown, file) {
                 (Screen::Gif(_) | Screen::Picture, Some(texture)) => {
@@ -68,8 +71,8 @@ pub fn show(ui: &mut Ui, content: &Content) {
                 }
                 (Screen::Gif(slot), None) => stored(&painter, c, &format!("GIF {slot}")),
                 (Screen::Picture, None) => stored(&painter, c, "Picture"),
-                (Screen::Rog, _) => ring(&painter, c),
-                (Screen::Clock, _) => clock(&painter, c),
+                (Screen::Rog, _) => ring(&painter, c, 1.0),
+                (Screen::Clock, _) => clock(&painter, c, *h24, 1.0),
                 (Screen::Sensors, _) => sensors(&painter, screen, page),
                 (Screen::Other(kind), _) => {
                     let text = format!("Screen {kind:02X}");
@@ -83,6 +86,7 @@ pub fn show(ui: &mut Ui, content: &Content) {
             }
         }
     }
+    rect
 }
 
 /// A file the cooler holds with no copy kept here.
@@ -104,9 +108,13 @@ fn stored(painter: &eframe::egui::Painter, c: Pos2, name: &str) {
 }
 
 /// The built-in animation, drawn as the coolant ring of the README icon.
-fn ring(painter: &eframe::egui::Painter, c: Pos2) {
-    let r = 72.0;
-    painter.circle_stroke(c, r, Stroke::new(16.0, Color32::from_rgb(0x12, 0x18, 0x20)));
+pub fn ring(painter: &eframe::egui::Painter, c: Pos2, scale: f32) {
+    let r = 72.0 * scale;
+    painter.circle_stroke(
+        c,
+        r,
+        Stroke::new(16.0 * scale, Color32::from_rgb(0x12, 0x18, 0x20)),
+    );
     let steps = 48;
     let start = -0.25 * TAU;
     let sweep = 0.78 * TAU;
@@ -124,26 +132,37 @@ fn ring(painter: &eframe::egui::Painter, c: Pos2) {
         };
         painter.add(Shape::line_segment(
             [point(t0), point(t1)],
-            Stroke::new(10.0, color),
+            Stroke::new(10.0 * scale, color),
         ));
     }
-    painter.circle_filled(c, 5.0, LIGHT);
+    painter.circle_filled(c, 5.0 * scale, LIGHT);
 }
 
-fn clock(painter: &eframe::egui::Painter, c: Pos2) {
+/// The firmware's clock page shows only the time; the date here helps tell it from a picture.
+pub fn clock(painter: &eframe::egui::Painter, c: Pos2, h24: bool, scale: f32) {
     let now = jiff::Zoned::now();
+    let time = if h24 {
+        now.strftime("%H:%M").to_string()
+    } else {
+        now.strftime("%-I:%M").to_string()
+    };
     painter.text(
-        c - vec2(0.0, 12.0),
+        c - vec2(0.0, 12.0 * scale),
         Align2::CENTER_CENTER,
-        now.strftime("%H:%M").to_string(),
-        theme::bold(64.0),
+        time,
+        theme::bold(64.0 * scale),
         Color32::WHITE,
     );
+    let below = if h24 {
+        now.strftime("%A, %-d %B").to_string()
+    } else {
+        now.strftime("%p").to_string()
+    };
     painter.text(
-        c + vec2(0.0, 36.0),
+        c + vec2(0.0, 36.0 * scale),
         Align2::CENTER_CENTER,
-        now.strftime("%A, %-d %B").to_string(),
-        theme::body(15.0),
+        below,
+        theme::body(15.0 * scale),
         TEXT,
     );
 }
