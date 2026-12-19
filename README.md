@@ -191,7 +191,9 @@ first; it is stored only when you apply, in the first free slot or the one you p
 as soon as you let go of the slider. Closing the window during an upload cancels it and waits for the
 cleanup. **Sensor page** edits the CLI configuration and previews the saved layout. For each line,
 pick a preset from the arrow next to **Sensors** or type an expression such as `cpu+cpu_load` or
-`driver/temp1`. Use **Edit TOML** to keep comments, and restart `ryujin run` after saving.
+`driver/temp1`. Changes save by themselves and `ryujin run` picks them up within a few seconds;
+**Edit TOML** edits the file itself and keeps its comments. **Turn on** starts `ryujin run` now and
+with every session (it installs and enables the systemd user unit), and **Turn off** stops it.
 Ctrl+1 and Ctrl+2 switch pages, F5 reads the cooler again.
 
 ## Commands
@@ -264,7 +266,9 @@ The full wire protocol, with what was captured and what was measured here, is in
 
 ## Configuration
 
-`ryujin run` reads `~/.config/ryujin/config.toml` (or `$XDG_CONFIG_HOME/ryujin/config.toml`). Every key is optional;
+`ryujin run` reads `~/.config/ryujin/config.toml` (or `$XDG_CONFIG_HOME/ryujin/config.toml`) and reads it again
+whenever it changes, so edits apply without a restart; a file that does not parse is reported and the previous
+settings stay. Every key is optional;
 `ryujin config` prints this default and where to save it:
 
 ```toml

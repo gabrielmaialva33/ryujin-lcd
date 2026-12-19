@@ -33,6 +33,12 @@ Deploying, only when asked: `cargo install --path . --root ~/.local` installs th
 do not use this project's lock, such as liquidctl and OpenRGB, must stay off the cooler during an
 upload.
 
+Releasing, only when asked: bump `version` in both `Cargo.toml` and `app/Cargo.toml`, commit, then
+push a tag `vX.Y.Z` that matches it. `.github/workflows/release.yml` checks the versions, runs fmt,
+clippy and the tests, builds in Debian 12 (binaries need glibc 2.35, so they run on Ubuntu 22.04
+and later) and attaches `ryujin-lcd-vX.Y.Z-x86_64-linux.tar.gz` and `SHA256SUMS` to the release.
+A release written by hand before the tag keeps its notes; otherwise notes are generated.
+
 ## Architecture
 
 - `src/lib.rs` exposes the shared modules to the CLI and the `app/` workspace member.
@@ -52,7 +58,10 @@ upload.
   Coolant goes from white to amber near its limit and orange at or above it. `worker.rs`
   runs one operation at a time, prepares media before taking the device lock, and drops the
   device after each command. Cancel, signals and window close all use the upload callback.
-  `settings.rs` validates the form or TOML with `Config::parse` before an atomic replacement.
+  `settings.rs` validates the form or TOML with `Config::parse` before an atomic replacement; the
+  form saves itself 0.7 s after the last valid edit, the TOML editor only on Save. `service.rs`
+  turns `ryujin run` on and off as the systemd user unit, installing `contrib/ryujin.service`
+  (with `ExecStart` pointing at the `ryujin` beside the app or on `PATH`) when it is missing.
 
 - `transport.rs`: the `Transport` trait and `Usb`, the real implementation. Commands and replies go
   through the hidraw node. File data goes through bulk OUT `0x01` with `nusb`, claimed only by an
@@ -97,7 +106,10 @@ upload.
   sends only the sensor lines that changed, and on the first round at least 30 s after its last
   check it asks the panel what it shows, to recover after another program used it. A missing or
   pending idle GIF falls back to the ROG animation. Errors drop the connection and retry every 5 s;
-  on stop it tries to leave the idle screen up.
+  on stop it tries to leave the idle screen up. `Watch` checks the configuration file's mtime and
+  size every round and `Daemon::reload` applies a changed file (`--mode` still wins); a file that
+  does not parse keeps the previous settings, and the panel is redrawn only when its lines or the
+  idle GIF changed.
 - `sensors.rs`: water, pump and fan from the cooler; hwmon (`coretemp`/`k10temp` for `cpu`, or
   `driver/tempN` and `driver/fanN`); CPU load and RAM from `/proc`; GPU from NVML.
 - `config.rs`: `$XDG_CONFIG_HOME/ryujin/config.toml` (default `~/.config/ryujin/config.toml`).
