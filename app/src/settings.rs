@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use eframe::egui::{self, Align, Layout, Margin, RichText, Ui, vec2};
@@ -10,7 +11,11 @@ use ryujin_lcd::protocol::{MAX_LINES, SLOTS};
 use ryujin_lcd::sensors::Sensor;
 use tempfile::NamedTempFile;
 
-use crate::theme::{self, DIM};
+use crate::service::Switch;
+use crate::theme::{self, AMBER, DIM};
+
+/// The form saves itself once edits pause for this long, so a half-typed label is not written.
+const SAVE_AFTER: Duration = Duration::from_millis(700);
 
 const PRESETS: [(&str, &str); 10] = [
     ("CPU temperature and load", "cpu+cpu_load"),
@@ -294,7 +299,11 @@ impl Form {
 pub struct Settings {
     text: String,
     form: Option<Form>,
-    message: String,
+    /// What the file holds, as the form writes it; the form saves when it differs.
+    saved: String,
+    edited: Option<Instant>,
+    /// The last save failed with this.
+    error: Option<String>,
 }
 
 impl Settings {
@@ -306,14 +315,19 @@ impl Settings {
             Err(e) => return Err(e).with_context(|| path.display().to_string()),
         };
         let form = Config::parse(&text).ok().map(Form::new);
+        // Opening the page writes nothing: only an edit differs from the form's own rendering.
+        let saved = form.as_ref().map_or_else(|| text.clone(), Form::text);
         Ok(Self {
             text,
             form,
-            message: String::new(),
+            saved,
+            edited: None,
+            error: None,
         })
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
+    /// `daemon` says whether `ryujin run` is active; `switch` turns it on or off.
+    pub fn ui(&mut self, ui: &mut Ui, daemon: bool, switch: &mut Switch) {
         let (text, valid) = theme::page_body(ui, "settings", |ui| {
             let text = if let Some(form) = &mut self.form {
                 form.ui(ui);
@@ -331,47 +345,75 @@ impl Settings {
             if let Err(e) = &valid {
                 ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
             }
-            if !self.message.is_empty() {
-                ui.label(&self.message);
+            if let Some(error) = &self.error {
+                ui.colored_label(AMBER, error);
             }
             (text, valid.is_ok())
         });
-        let title = if !valid {
-            RichText::new("Fix the errors before saving.").color(ui.visuals().error_fg_color)
-        } else if self.form.is_some() {
-            RichText::new("Saving removes comments.")
+
+        // The form saves by itself; the TOML editor waits for Save, since text passes through
+        // invalid states while it is typed.
+        let mut save_now = false;
+        let waiting = self.form.is_some() && valid && text != self.saved;
+        if waiting {
+            let since = *self.edited.get_or_insert_with(Instant::now);
+            match SAVE_AFTER.checked_sub(since.elapsed()) {
+                Some(left) => ui.ctx().request_repaint_after(left),
+                None => save_now = true,
+            }
         } else {
+            self.edited = None;
+        }
+
+        let title = if !valid {
+            RichText::new("Fix the errors to save.").color(ui.visuals().error_fg_color)
+        } else if self.form.is_none() {
             RichText::new("TOML editor")
+        } else if waiting {
+            RichText::new("Saving…")
+        } else if self.text.lines().any(|l| l.trim_start().starts_with('#')) {
+            // The file still has the comments the form would drop at the first edit.
+            RichText::new("Changes save automatically, without the file's comments")
+        } else {
+            RichText::new("Changes save automatically")
+        };
+        let detail = if daemon {
+            "ryujin run uses them within a few seconds."
+        } else {
+            "ryujin run is off: turn it on to show this page on the panel."
         };
         let mut save_clicked = false;
-        theme::footer(
-            ui,
-            theme::card(),
-            title,
-            "Restart ryujin run after saving.",
-            false,
-            |ui| {
+        let mut edit_toml = false;
+        theme::footer(ui, theme::card(), title, detail, false, |ui| {
+            if self.form.is_none() {
                 save_clicked = ui
                     .add_enabled_ui(valid, |ui| theme::primary(ui, "Save"))
                     .inner
                     .clicked();
-                if self.form.is_some()
-                    && theme::secondary(ui, "Edit TOML")
-                        .on_hover_text("Open the saved file and discard unsaved form changes.")
-                        .clicked()
-                {
-                    self.form = None;
-                }
-            },
-        );
-        if save_clicked {
-            self.message = match Config::path().and_then(|path| save(&path, &text)) {
+            }
+            switch.button(ui, daemon, self.form.is_some());
+            if self.form.is_some() {
+                edit_toml = theme::secondary(ui, "Edit TOML")
+                    .on_hover_text(
+                        "Edit the file itself. The form rewrites it without comments; this keeps them.",
+                    )
+                    .clicked();
+            }
+        });
+        // An edit still waiting to be saved goes to the file before the editor opens it.
+        if save_clicked || save_now || edit_toml && waiting {
+            self.edited = None;
+            match Config::path().and_then(|path| save(&path, &text)) {
                 Ok(()) => {
+                    self.error = None;
+                    self.saved = text.clone();
                     self.text = text;
-                    "Saved. Restart ryujin run to use it.".into()
                 }
-                Err(e) => format!("{e:#}"),
-            };
+                Err(e) => self.error = Some(format!("Not saved: {e:#}")),
+            }
+        }
+        if edit_toml {
+            self.form = None;
         }
     }
 }

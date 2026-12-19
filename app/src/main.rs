@@ -1,5 +1,6 @@
 mod gallery;
 mod mirror;
+mod service;
 mod settings;
 mod theme;
 mod tray;
@@ -150,6 +151,8 @@ struct App {
     target: Option<u8>,
     confirm: Option<(String, String, Action)>,
     settings: anyhow::Result<Settings>,
+    /// Turns `ryujin run` on and off.
+    switch: service::Switch,
     /// What the slots hold, from the copies kept of stored files.
     gallery: Gallery,
     /// A slot whose original file is being read to give it a picture.
@@ -187,6 +190,7 @@ impl App {
             target: None,
             confirm: None,
             settings: Settings::load(),
+            switch: service::Switch::default(),
             gallery: Gallery::new(),
             adopting: None,
             sensors: Sensors::default(),
@@ -663,14 +667,16 @@ impl App {
                         ui.add_space(8.0);
                         ui.colored_label(
                             AMBER,
-                            "ryujin run is off. Start it to show readings on the panel:",
+                            "ryujin run is off, so nothing shows the readings.",
                         );
-                        ui.monospace("systemctl --user start ryujin");
                     }
                     ui.add_space(12.0);
-                    if theme::secondary(ui, "Edit sensor page").clicked() {
-                        self.section = Section::Settings;
-                    }
+                    ui.horizontal(|ui| {
+                        self.switch.button(ui, self.daemon, false);
+                        if theme::secondary(ui, "Edit sensor page").clicked() {
+                            self.section = Section::Settings;
+                        }
+                    });
                 }
                 Mode::Files => {
                     (adopt, browse, action) = self.files(ui);
@@ -951,7 +957,7 @@ impl App {
 
     fn settings_view(&mut self, ui: &mut Ui) {
         match &mut self.settings {
-            Ok(settings) => settings.ui(ui),
+            Ok(settings) => settings.ui(ui, self.daemon, &mut self.switch),
             Err(e) => {
                 ui.colored_label(AMBER, format!("{e:#}"));
             }
@@ -1238,6 +1244,16 @@ impl eframe::App for App {
         self.take_dropped_file(ctx);
         self.shortcuts(ctx);
         self.gallery.poll(ctx);
+        if let Some((on, result)) = self.switch.poll(ctx) {
+            match result {
+                Ok(text) => {
+                    // The service takes its lock a moment after systemctl returns.
+                    self.daemon = on;
+                    self.toast = Some((text, Instant::now()));
+                }
+                Err(e) => self.notice = Some(Notice::Failed(format!("{e:#}"))),
+            }
+        }
         if self
             .toast
             .as_ref()
