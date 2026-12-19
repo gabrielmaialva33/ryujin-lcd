@@ -14,7 +14,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense,
     Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, ViewportCommand, pos2, vec2,
 };
-use ryujin_lcd::config::{Config, Hot};
+use ryujin_lcd::config::{Config, Hot, Mode as SensorMode};
 use ryujin_lcd::lock;
 use ryujin_lcd::protocol::{HEIGHT, Media, SLOTS, Screen, Storage, WIDTH};
 use ryujin_lcd::sensors::{Reading, Sensors};
@@ -60,7 +60,7 @@ fn main() -> eframe::Result {
                 signal.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
             })?;
-            Ok(Box::new(App::new(quit)))
+            Ok(Box::new(App::new(quit, Settings::load())))
         }),
     )
 }
@@ -114,6 +114,12 @@ enum Pick {
     Stored(Media, u8),
 }
 
+/// Readings need a running updater, not a one-shot command to the cooler.
+enum Request {
+    Sensors,
+    Device(Action),
+}
+
 enum Notice {
     Failed(String),
 }
@@ -125,10 +131,6 @@ struct App {
     job: Option<Job>,
     /// What the running job is doing, and what to say when it is done.
     doing: (String, String),
-    /// The slot the running job stores to or deletes, if any.
-    effect: Option<(Media, u8, bool)>,
-    /// The running job came from Apply, so the preview is done with once it succeeds.
-    applying: bool,
     next_read: Instant,
     read_at: Option<Instant>,
     daemon: bool,
@@ -163,14 +165,12 @@ struct App {
 }
 
 impl App {
-    fn new(quit: Arc<AtomicBool>) -> Self {
+    fn new(quit: Arc<AtomicBool>, settings: anyhow::Result<Settings>) -> Self {
         Self {
             quit,
             toast: None,
             job: None,
             doing: Default::default(),
-            effect: None,
-            applying: false,
             next_read: Instant::now(),
             read_at: None,
             daemon: false,
@@ -189,7 +189,7 @@ impl App {
             preview: None,
             target: None,
             confirm: None,
-            settings: Settings::load(),
+            settings,
             switch: service::Switch::default(),
             gallery: Gallery::new(),
             adopting: None,
@@ -210,26 +210,39 @@ impl App {
             self.notice = None;
         }
         self.doing = describe(&action);
-        self.effect = match &action {
-            Action::Store { file, slot, .. } => Some((file.media, *slot, true)),
-            Action::Delete(media, slot) => Some((*media, *slot, false)),
-            _ => None,
-        };
-        if let Action::Clock(h24) = action {
-            self.clock_shown = Some(h24);
-        }
         match Job::start(action, self.quit.clone()) {
             Ok(job) => self.job = Some(job),
             Err(e) => self.notice = Some(Notice::Failed(format!("{e:#}"))),
         }
     }
 
-    /// Starts what Apply stands for; the preview is dropped once it is on the panel.
-    fn apply(&mut self, action: Action) {
-        self.applying = true;
-        match confirmation(&action) {
-            Some((title, button)) => self.confirm = Some((title, button, action)),
-            None => self.start(action),
+    fn always(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_ok_and(|s| s.mode() == Some(SensorMode::Sensors))
+    }
+
+    fn set_sensor_mode(&mut self, mode: SensorMode) -> anyhow::Result<()> {
+        self.settings
+            .as_mut()
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?
+            .set_mode(mode)
+    }
+
+    fn submit(&mut self, request: Request) {
+        match request {
+            Request::Sensors => {
+                self.notice = None;
+                if let Err(e) = self.set_sensor_mode(SensorMode::Sensors) {
+                    self.notice = Some(Notice::Failed(format!("Check the Sensor page: {e:#}")));
+                } else if !self.daemon {
+                    self.switch.start(true);
+                }
+            }
+            Request::Device(action) => match confirmation(&action) {
+                Some((title, button)) => self.confirm = Some((title, button, action)),
+                None => self.start(action),
+            },
         }
     }
 
@@ -245,10 +258,16 @@ impl App {
         if matches!(kind, Kind::Upload | Kind::Command) {
             self.next_read = Instant::now();
         }
-        let applied = std::mem::take(&mut self.applying);
         match result {
             Ok(Outcome::Status(status)) => {
                 self.brightness = status.brightness;
+                if status.screen == Screen::Sensors {
+                    // The updater restores a clock in 24-hour format after a hot spell.
+                    self.clock_shown = None;
+                    if self.mode == Some(Mode::Sensors) && self.daemon && self.always() {
+                        self.mode = None;
+                    }
+                }
                 self.read_page(&status);
                 self.gallery.sync(&status.storage);
                 self.status = Some(status);
@@ -300,20 +319,32 @@ impl App {
                 self.mode = Some(Mode::Files);
                 self.pick = None;
             }
-            Ok(Outcome::Done) => {
-                if let Some((media, slot, false)) = self.effect.take()
-                    && self.pick == Some(Pick::Stored(media, slot))
-                {
-                    self.pick = None;
-                }
-                if applied {
-                    self.revert();
+            Ok(Outcome::Done(action)) => {
+                self.notice = None;
+                match action {
+                    Action::Delete(media, slot) if self.pick == Some(Pick::Stored(media, slot)) => {
+                        self.pick = None;
+                    }
+                    Action::Store { show: false, .. } => self.revert(),
+                    Action::Rog | Action::Clock(_) | Action::Show(..) | Action::Store { .. } => {
+                        if let Action::Clock(h24) = action {
+                            self.clock_shown = Some(h24);
+                        }
+                        self.revert();
+                        if self.always()
+                            && let Err(e) = self.set_sensor_mode(SensorMode::Auto)
+                        {
+                            self.notice = Some(Notice::Failed(format!(
+                                "Could not switch readings to When hot: {e:#}"
+                            )));
+                        }
+                    }
+                    _ => {}
                 }
                 let done = std::mem::take(&mut self.doing.1);
                 if !done.is_empty() {
                     self.toast = Some((done, Instant::now()));
                 }
-                self.notice = None;
             }
             Err(e) if kind == Kind::Refresh => {
                 self.offline = Some(format!("{e:#}"));
@@ -358,18 +389,22 @@ impl App {
     }
 
     /// What Apply would do now, if anything.
-    fn pending(&self) -> Option<Action> {
+    fn pending(&self) -> Option<Request> {
         let status = self.status.as_ref()?;
+        if self.shown_mode() == Mode::Sensors {
+            return (!self.switch.busy() && (!self.daemon || !self.always()))
+                .then_some(Request::Sensors);
+        }
         if let Some(file) = &self.file {
             let (slot, replace) = destination(&status.storage, file.media, self.target)?;
-            return Some(Action::Store {
+            return Some(Request::Device(Action::Store {
                 file: file.clone(),
                 slot,
                 replace,
                 show: true,
-            });
+            }));
         }
-        pick_action(self.pick?, status, self.clock_shown)
+        pick_action(self.pick?, status, self.clock_shown).map(Request::Device)
     }
 
     // --- layout ----------------------------------------------------------------
@@ -581,7 +616,7 @@ impl App {
         }
     }
 
-    fn display_view(&mut self, ui: &mut Ui) -> Option<Action> {
+    fn display_view(&mut self, ui: &mut Ui) -> Option<Request> {
         let status = self.status.as_ref()?;
         let mut action = None;
         let before = self.shown_mode();
@@ -619,7 +654,7 @@ impl App {
         let mut browse = None;
         theme::page_body(ui, "display", |ui| {
             if self.daemon && mode != Mode::Sensors {
-                ui.weak("ryujin run can switch the panel back to the sensor page.");
+                ui.weak("After Apply, readings appear only when the CPU or coolant is hot.");
                 ui.add_space(8.0);
             }
             match mode {
@@ -662,21 +697,11 @@ impl App {
                 }
                 Mode::Sensors => {
                     theme::heading(ui, "Sensor readings", 18.0);
-                    ui.weak("ryujin run controls when readings appear and keeps them up to date.");
-                    if !self.daemon {
-                        ui.add_space(8.0);
-                        ui.colored_label(
-                            AMBER,
-                            "ryujin run is off, so nothing shows the readings.",
-                        );
-                    }
+                    ui.weak("Choose which readings to show on the Sensor page.");
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        self.switch.button(ui, self.daemon, false);
-                        if theme::secondary(ui, "Edit sensor page").clicked() {
-                            self.section = Section::Settings;
-                        }
-                    });
+                    if theme::secondary(ui, "Edit sensor page").clicked() {
+                        self.section = Section::Settings;
+                    }
                 }
                 Mode::Files => {
                     (adopt, browse, action) = self.files(ui);
@@ -687,12 +712,16 @@ impl App {
         let (mut apply, mut store_only, mut revert) = (false, false, false);
         let current = format!("On panel: {}", screen_name(self.status.as_ref()?.screen));
         let (title, detail) = match &pending {
-            Some(Action::Store {
+            Some(Request::Sensors) => (
+                "Show readings".into(),
+                "Starts the sensor page and keeps it up to date.".into(),
+            ),
+            Some(Request::Device(Action::Store {
                 file,
                 slot,
                 replace,
                 ..
-            }) => {
+            })) => {
                 let name = slot_name(file.media, *slot);
                 if *replace {
                     (
@@ -703,7 +732,7 @@ impl App {
                     (format!("Store in {name}"), current)
                 }
             }
-            Some(Action::Show(media, slot, true)) => (
+            Some(Request::Device(Action::Show(media, slot, true))) => (
                 format!("Show {} anyway", slot_name(*media, *slot)),
                 "The upload may be incomplete.".into(),
             ),
@@ -711,10 +740,16 @@ impl App {
             None if self.file.is_some() => {
                 ("No free slots".into(), "Pick a slot to replace.".into())
             }
-            None if mode == Mode::Sensors => ("Managed by ryujin run".into(), current),
+            None if mode == Mode::Sensors && self.switch.busy() => {
+                ("Updating sensor page".into(), current)
+            }
+            None if mode == Mode::Sensors => (
+                "Showing readings".into(),
+                "Readings update automatically.".into(),
+            ),
             None => ("No pending changes".into(), current),
         };
-        let upload = matches!(pending, Some(Action::Store { .. }));
+        let upload = matches!(pending, Some(Request::Device(Action::Store { .. })));
         let stacked = upload && ui.available_width() < 640.0;
         let mut bar = theme::card();
         if pending.is_some() {
@@ -749,25 +784,24 @@ impl App {
         } else if (apply || store_only)
             && let Some(mut pending) = pending
         {
-            if let Action::Store { show, .. } = &mut pending {
+            if let Request::Device(Action::Store { show, .. }) = &mut pending {
                 *show = !store_only;
             }
-            action = Some(pending);
-            self.applying = true;
+            return Some(pending);
         }
         if let Some(key) = adopt
             && let Some(path) = pick_file()
         {
             self.adopting = Some(key);
-            return Some(Action::Prepare(path));
+            return Some(Request::Device(Action::Prepare(path)));
         }
         if let Some(target) = browse
             && let Some(path) = pick_file()
         {
             self.selected = target;
-            return Some(Action::Prepare(path));
+            return Some(Request::Device(Action::Prepare(path)));
         }
-        action
+        action.map(Request::Device)
     }
 
     /// The stored files and the new one. Returns a slot to pick an original for, a request to
@@ -990,14 +1024,16 @@ impl App {
             } else {
                 let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                 let (color, text) = if self.daemon {
-                    (ACCENT, "ryujin run is active")
+                    (ACCENT, "Sensor updates on")
                 } else {
-                    (DIM, "ryujin run is off")
+                    (DIM, "Sensor updates off")
                 };
                 ui.painter().circle_filled(rect.center(), 4.0, color);
-                ui.weak(text).on_hover_text(
-                    "ryujin run updates the sensor page and can take the panel back after you change it here.",
-                );
+                ui.weak(text).on_hover_text(if self.daemon {
+                    "Readings appear when hot or all the time, as set on the Sensor page."
+                } else {
+                    "Choose Sensors and press Apply to start updates."
+                });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let idle = self.job.is_none() && !self.dragging;
@@ -1058,9 +1094,9 @@ impl App {
         }
         if self.section == Section::Display {
             if pressed(egui::Modifiers::COMMAND, egui::Key::Enter)
-                && let Some(action) = self.pending()
+                && let Some(request) = self.pending()
             {
-                self.apply(action);
+                self.submit(request);
             }
             if pressed(egui::Modifiers::NONE, egui::Key::Escape) {
                 self.revert();
@@ -1313,7 +1349,7 @@ impl eframe::App for App {
                 let available = ui.available_rect_before_wrap();
                 let size = available.size().min(vec2(1184.0, 704.0));
                 let bounds = Rect::from_center_size(available.center(), size);
-                let action = ui
+                let request = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
                         ui.horizontal_top(|ui| {
                             let left = ui.vertical(|ui| self.panel_column(ui)).inner;
@@ -1349,20 +1385,13 @@ impl eframe::App for App {
                                     }
                                 })
                                 .inner;
-                            left.or(right)
+                            left.map(Request::Device).or(right)
                         })
                         .inner
                     })
                     .inner;
-                if let Some(action) = action {
-                    if std::mem::take(&mut self.applying) {
-                        self.apply(action);
-                    } else {
-                        match confirmation(&action) {
-                            Some((title, button)) => self.confirm = Some((title, button, action)),
-                            None => self.start(action),
-                        }
-                    }
+                if let Some(request) = request {
+                    self.submit(request);
                 }
             });
         self.drop_hint(ui.ctx());
@@ -1381,7 +1410,6 @@ impl eframe::App for App {
             });
             if cancel || modal.should_close() {
                 self.confirm = None;
-                self.applying = false;
             } else if accept && let Some((_, _, action)) = self.confirm.take() {
                 self.start(action);
             }
@@ -1836,8 +1864,25 @@ mod tests {
     }
 
     #[test]
-    fn destructive_actions_require_confirmation() {
-        let store = |replace| Action::Store {
+    fn readings_need_both_always_mode_and_a_running_updater() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let path = dir.path().join("config.toml");
+        let mut app = App::new(Arc::default(), Settings::load_from(path.clone()));
+        app.mode = Some(Mode::Sensors);
+        app.status = Some(status(Screen::Rog));
+        assert!(matches!(app.pending(), Some(Request::Sensors)));
+        app.daemon = true;
+        app.submit(app.pending().unwrap());
+        assert_eq!(Config::load_from(&path)?.mode, SensorMode::Sensors);
+        assert!(app.pending().is_none());
+        assert!(!app.switch.busy());
+        app.daemon = false;
+        assert!(matches!(app.pending(), Some(Request::Sensors)));
+        Ok(())
+    }
+
+    fn store(replace: bool, show: bool) -> Action {
+        Action::Store {
             file: Prepared {
                 path: "cat.gif".into(),
                 media: Media::Gif,
@@ -1846,10 +1891,42 @@ mod tests {
             },
             slot: 3,
             replace,
-            show: true,
-        };
-        assert!(confirmation(&store(false)).is_none());
-        assert!(confirmation(&store(true)).is_some());
+            show,
+        }
+    }
+
+    #[test]
+    fn only_a_successful_screen_change_leaves_always_mode() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let path = dir.path().join("config.toml");
+        let mut app = App::new(Arc::default(), Settings::load_from(path.clone()));
+        let ctx = egui::Context::default();
+        app.set_sensor_mode(SensorMode::Sensors)?;
+        app.finish(&ctx, Kind::Upload, Err(anyhow::anyhow!("cancelled")));
+        app.finish(&ctx, Kind::Upload, Ok(Outcome::Done(store(false, false))));
+        app.finish(
+            &ctx,
+            Kind::Command,
+            Ok(Outcome::Done(Action::Brightness(50))),
+        );
+        assert_eq!(Config::load_from(&path)?.mode, SensorMode::Sensors);
+        for (kind, action) in [
+            (Kind::Command, Action::Rog),
+            (Kind::Command, Action::Clock(false)),
+            (Kind::Command, Action::Show(Media::Gif, 0, false)),
+            (Kind::Upload, store(false, true)),
+        ] {
+            app.set_sensor_mode(SensorMode::Sensors)?;
+            app.finish(&ctx, kind, Ok(Outcome::Done(action)));
+            assert_eq!(Config::load_from(&path)?.mode, SensorMode::Auto);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn destructive_actions_require_confirmation() {
+        assert!(confirmation(&store(false, true)).is_none());
+        assert!(confirmation(&store(true, true)).is_some());
         assert!(confirmation(&Action::Delete(Media::Jpg, 3)).is_some());
     }
 }

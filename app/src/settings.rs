@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -30,8 +30,8 @@ const PRESETS: [(&str, &str); 10] = [
     ("Pump fan speed", "fan"),
 ];
 
-fn save(path: &Path, text: &str) -> Result<()> {
-    Config::parse(text)?;
+fn save(path: &Path, text: &str) -> Result<Mode> {
+    let mode = Config::parse(text)?.mode;
     let dir = path.parent().context("missing configuration directory")?;
     fs::create_dir_all(dir)?;
     let mut file = NamedTempFile::new_in(dir)?;
@@ -45,7 +45,27 @@ fn save(path: &Path, text: &str) -> Result<()> {
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
     file.persist(path)?;
-    Ok(())
+    Ok(mode)
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Auto => "auto",
+        Mode::Sensors => "sensors",
+    }
+}
+
+/// Replace just the top-level value, keeping even an inline comment on the same line.
+fn with_mode(text: &str, mode: Mode) -> Result<String> {
+    let table = toml::de::DeTable::parse(text)?;
+    let value = format!("\"{}\"", mode_name(mode));
+    let mut next = text.to_owned();
+    if let Some(old) = table.get_ref().get("mode") {
+        next.replace_range(old.span(), &value);
+    } else {
+        next.insert_str(0, &format!("mode = {value}\n"));
+    }
+    Ok(next)
 }
 
 fn name(sensor: &Sensor) -> String {
@@ -91,11 +111,7 @@ impl Form {
 
     fn text(&self) -> String {
         let c = &self.config;
-        let mode = if c.mode == Mode::Auto {
-            "auto"
-        } else {
-            "sensors"
-        };
+        let mode = mode_name(c.mode);
         let mut text = format!("mode = \"{mode}\"\ninterval = {}\n", c.interval);
         if let Some(slot) = c.idle_gif {
             text.push_str(&format!("idle_gif = {slot}\n"));
@@ -177,7 +193,7 @@ impl Form {
                     "If the GIF is missing or incomplete, the cooler shows the ROG animation.",
                 );
             let hint = match c.mode {
-                Mode::Auto => "Shown while cool.",
+                Mode::Auto => "Default while cool.",
                 Mode::Sensors => "Off in Always mode.",
             };
             ui.add(egui::Label::new(RichText::new(hint).small().color(DIM)).wrap());
@@ -297,10 +313,14 @@ impl Form {
 }
 
 pub struct Settings {
-    text: String,
-    form: Option<Form>,
-    /// What the file holds, as the form writes it; the form saves when it differs.
+    path: PathBuf,
+    /// The file as saved, comments and all.
     saved: String,
+    /// The mode on disk, not a pending edit.
+    mode: Option<Mode>,
+    form: Option<Form>,
+    /// The form's last saved rendering, or the draft in the TOML editor.
+    buffer: String,
     edited: Option<Instant>,
     /// The last save failed with this.
     error: Option<String>,
@@ -308,22 +328,49 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Result<Self> {
-        let path = Config::path()?;
-        let text = match fs::read_to_string(&path) {
+        Self::load_from(Config::path()?)
+    }
+
+    pub fn load_from(path: PathBuf) -> Result<Self> {
+        let saved = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT.to_owned(),
             Err(e) => return Err(e).with_context(|| path.display().to_string()),
         };
-        let form = Config::parse(&text).ok().map(Form::new);
+        let form = Config::parse(&saved).ok().map(Form::new);
         // Opening the page writes nothing: only an edit differs from the form's own rendering.
-        let saved = form.as_ref().map_or_else(|| text.clone(), Form::text);
+        let buffer = form.as_ref().map_or_else(|| saved.clone(), Form::text);
         Ok(Self {
-            text,
-            form,
+            path,
             saved,
+            mode: form.as_ref().map(|f| f.config.mode),
+            form,
+            buffer,
             edited: None,
             error: None,
         })
+    }
+
+    pub fn mode(&self) -> Option<Mode> {
+        self.mode
+    }
+
+    /// Display applies the mode immediately, not any other edits waiting for Save.
+    pub fn set_mode(&mut self, mode: Mode) -> Result<()> {
+        if self.mode == Some(mode) {
+            return Ok(());
+        }
+        let saved = with_mode(&self.saved, mode)?;
+        let buffer = with_mode(&self.buffer, mode)?;
+        save(&self.path, &saved)?;
+        if let Some(form) = &mut self.form {
+            form.config.mode = mode;
+        }
+        self.mode = Some(mode);
+        self.buffer = buffer;
+        self.saved = saved;
+        self.error = None;
+        Ok(())
     }
 
     /// `daemon` says whether `ryujin run` is active; `switch` turns it on or off.
@@ -334,12 +381,12 @@ impl Settings {
                 form.text()
             } else {
                 ui.add(
-                    egui::TextEdit::multiline(&mut self.text)
+                    egui::TextEdit::multiline(&mut self.buffer)
                         .code_editor()
                         .desired_width(f32::INFINITY)
                         .desired_rows(16),
                 );
-                self.text.clone()
+                self.buffer.clone()
             };
             let valid = Config::parse(&text);
             if let Err(e) = &valid {
@@ -354,7 +401,7 @@ impl Settings {
         // The form saves by itself; the TOML editor waits for Save, since text passes through
         // invalid states while it is typed.
         let mut save_now = false;
-        let waiting = self.form.is_some() && valid && text != self.saved;
+        let waiting = self.form.is_some() && valid && text != self.buffer;
         if waiting {
             let since = *self.edited.get_or_insert_with(Instant::now);
             match SAVE_AFTER.checked_sub(since.elapsed()) {
@@ -371,7 +418,7 @@ impl Settings {
             RichText::new("TOML editor")
         } else if waiting {
             RichText::new("Saving…")
-        } else if self.text.lines().any(|l| l.trim_start().starts_with('#')) {
+        } else if self.saved.lines().any(|l| l.trim_start().starts_with('#')) {
             // The file still has the comments the form would drop at the first edit.
             RichText::new("Changes save automatically, without the file's comments")
         } else {
@@ -403,16 +450,18 @@ impl Settings {
         // An edit still waiting to be saved goes to the file before the editor opens it.
         if save_clicked || save_now || edit_toml && waiting {
             self.edited = None;
-            match Config::path().and_then(|path| save(&path, &text)) {
-                Ok(()) => {
+            match save(&self.path, &text) {
+                Ok(mode) => {
                     self.error = None;
-                    self.saved = text.clone();
-                    self.text = text;
+                    self.mode = Some(mode);
+                    self.buffer = text.clone();
+                    self.saved = text;
                 }
                 Err(e) => self.error = Some(format!("Not saved: {e:#}")),
             }
         }
         if edit_toml {
+            self.buffer = self.saved.clone();
             self.form = None;
         }
     }
@@ -431,6 +480,54 @@ mod tests {
             let config = Config::parse(text)?;
             assert_eq!(Config::parse(&Form::new(config.clone()).text())?, config);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn display_changes_only_the_mode_and_keeps_the_form_in_sync() -> Result<()> {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let path = dir.path().join("config.toml");
+        let original = "# mode = 'auto'\ninterval = 7\n[hot]\nhold = 3\n";
+        fs::write(&path, original)?;
+        let mut settings = Settings::load_from(path.clone())?;
+        settings.set_mode(Mode::Sensors)?;
+        assert_eq!(
+            fs::read_to_string(path)?,
+            format!("mode = \"sensors\"\n{original}")
+        );
+        let form = settings.form.as_ref().unwrap();
+        assert_eq!(form.config.mode, Mode::Sensors);
+        assert_eq!(form.text(), settings.buffer, "no form autosave is due");
+        Ok(())
+    }
+
+    #[test]
+    fn display_preserves_toml_comments_and_leaves_other_edits_unsaved() -> Result<()> {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let path = dir.path().join("config.toml");
+        let original = "# mode = 'auto'\n'mode'  = 'sensors'  # keep this\n[hot]\nhold = 3\n";
+        fs::write(&path, original)?;
+        let mut settings = Settings::load_from(path.clone())?;
+        settings.form = None;
+        settings.buffer = original.replace("hold = 3", "hold = 7");
+        settings.set_mode(Mode::Auto)?;
+        let expected = original.replace("'sensors'", "\"auto\"");
+        assert_eq!(fs::read_to_string(path)?, expected);
+        assert_eq!(settings.buffer, expected.replace("hold = 3", "hold = 7"));
+        assert_eq!(settings.mode(), Some(Mode::Auto));
+        Ok(())
+    }
+
+    #[test]
+    fn display_does_not_save_invalid_settings() -> Result<()> {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "lines = []")?;
+        let mut settings = Settings::load_from(path.clone())?;
+        assert!(settings.set_mode(Mode::Sensors).is_err());
+        assert_eq!(settings.mode(), None);
+        assert_eq!(settings.buffer, "lines = []");
+        assert_eq!(fs::read_to_string(path)?, "lines = []");
         Ok(())
     }
 

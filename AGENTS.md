@@ -45,8 +45,11 @@ A release written by hand before the tag keeps its notes; otherwise notes are ge
 - `app/src/main.rs`: eframe/egui window, confirmations, refresh timer, keyboard shortcuts and
   shutdown. Two pages, Display and Sensor page, each with the panel drawing on the left. On Display
   a pick (`Pick`) or a converted file is only previewed; Apply sends it, because a screen change
-  takes one to three seconds and an upload much longer (explicit apply, GNOME HIG). `pick_action`
-  decides whether Apply has anything to do. Brightness stays instant. `mirror.rs` draws the LCD at its real size from what the cooler reports. `gallery.rs`
+  takes one to three seconds and an upload much longer (explicit apply, GNOME HIG). `pending` and
+  `submit` serve both Apply and Ctrl+Enter. Sensors sets `mode` to `sensors` (Always) and starts
+  updates with `service::Switch` if off. Only a successful screen change (`Outcome::Done` with
+  the completed action) switches back to `auto` (When hot), not Store only or brightness.
+  Brightness stays instant. `mirror.rs` draws the LCD at its real size from what the cooler reports. `gallery.rs`
   decodes the kept copies (`copies.rs`) on a thread of its own, for the slot thumbnails and the
   playing GIF; a slot without a copy can take one from its original file, which sends nothing to
   the cooler. `tray.rs` is `ryujin-app --tray`: a StatusNotifierItem (`ksni`, blocking API on
@@ -59,7 +62,9 @@ A release written by hand before the tag keeps its notes; otherwise notes are ge
   runs one operation at a time, prepares media before taking the device lock, and drops the
   device after each command. Cancel, signals and window close all use the upload callback.
   `settings.rs` validates the form or TOML with `Config::parse` before an atomic replacement; the
-  form saves itself 0.7 s after the last valid edit, the TOML editor only on Save. `service.rs`
+  form saves itself 0.7 s after the last valid edit, the TOML editor only on Save. Display's
+  `Settings::set_mode` saves just the top-level mode at once, keeping comments and other edits
+  in progress. `service.rs`
   turns `ryujin run` on and off as the systemd user unit, installing `contrib/ryujin.service`
   (with `ExecStart` pointing at the `ryujin` beside the app or on `PATH`) when it is missing.
 
@@ -103,13 +108,17 @@ A release written by hand before the tag keeps its notes; otherwise notes are ge
 - `daemon.rs` (`ryujin run`): in mode `auto`, `Thermostat` turns hot when the CPU or the water
   reaches its limit for `hold` seconds, and cool `margin` degrees below both. A missing reading keeps
   its last verdict only while hot; skipped rounds and errors restart the `hold` count. `Display`
-  sends only the sensor lines that changed, and on the first round at least 30 s after its last
-  check it asks the panel what it shows, to recover after another program used it. A missing or
-  pending idle GIF falls back to the ROG animation. Errors drop the connection and retry every 5 s;
+  sends only the sensor lines that changed. It checks the panel on the first round at least 30 s
+  after its last check and when switching to or from readings. While cool it adopts another
+  screen instead of replacing it, except for stale sensor lines. While hot or in `sensors` mode
+  it takes the panel back. Afterwards it restores the adopted ROG animation, playable GIF or
+  clock (24 h; the format is not reported). A picture has no reported slot, so it and an
+  unplayable GIF fall back to the configured idle screen. A missing or pending idle GIF falls
+  back to the ROG animation. Errors drop the connection and retry every 5 s;
   on stop it tries to leave the idle screen up. `Watch` checks the configuration file's mtime and
   size every round and `Daemon::reload` applies a changed file (`--mode` still wins); a file that
-  does not parse keeps the previous settings, and the panel is redrawn only when its lines or the
-  idle GIF changed.
+  does not parse keeps the previous settings. Changing `idle_gif` clears the adopted screen,
+  even during a hot spell. Only changes to the lines or idle GIF force a redraw.
 - `sensors.rs`: water, pump and fan from the cooler; hwmon (`coretemp`/`k10temp` for `cpu`, or
   `driver/tempN` and `driver/fanN`); CPU load and RAM from `/proc`; GPU from NVML.
 - `config.rs`: `$XDG_CONFIG_HOME/ryujin/config.toml` (default `~/.config/ryujin/config.toml`).

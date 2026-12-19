@@ -15,7 +15,7 @@ use crate::protocol::{Line, Media, Screen};
 use crate::sensors::{Reading, Sensor, Sensors};
 use crate::transport::{Transport, Usb};
 
-/// How often the panel is asked what it shows, to recover it after another program used it.
+/// How often the panel is asked what it shows between switches to and from the sensor page.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
@@ -78,6 +78,8 @@ enum Shown {
 
 struct Display {
     idle_gif: Option<u8>,
+    /// A screen picked while cool, remembered even while the sensor page covers it.
+    adopted: Option<Screen>,
     shown: Shown,
     checked: Instant,
 }
@@ -86,26 +88,80 @@ impl Display {
     fn new(idle_gif: Option<u8>) -> Self {
         Self {
             idle_gif,
+            adopted: None,
             shown: Shown::Unknown,
             checked: Instant::now(),
         }
     }
 
-    fn idle<T: Transport>(&mut self, cooler: &mut Cooler<T>) -> Result<()> {
-        let screen = match self.idle_gif {
-            Some(slot) if cooler.is_playable(Media::Gif, slot)? => {
+    fn try_idle<T: Transport>(&mut self, cooler: &mut Cooler<T>, screen: Screen) -> Result<bool> {
+        match screen {
+            Screen::Rog => cooler.show_rog()?,
+            // The panel reports neither the clock format nor the slot of a picture.
+            Screen::Clock => cooler.show_clock(true)?,
+            Screen::Gif(slot) if cooler.is_playable(Media::Gif, slot)? => {
                 cooler.show(Media::Gif, slot)?;
-                Screen::Gif(slot)
             }
-            missing => {
-                if let Some(slot) = missing {
-                    eprintln!("gif slot {slot} is empty or incomplete, using the ROG animation");
-                }
-                cooler.show_rog()?;
-                Screen::Rog
-            }
-        };
+            _ => return Ok(false),
+        }
         self.shown = Shown::Idle(screen);
+        Ok(true)
+    }
+
+    fn idle<T: Transport>(&mut self, cooler: &mut Cooler<T>) -> Result<()> {
+        if let Some(screen) = self.adopted
+            && self.try_idle(cooler, screen)?
+        {
+            return Ok(());
+        }
+        self.adopted = None;
+        if let Some(slot) = self.idle_gif {
+            if self.try_idle(cooler, Screen::Gif(slot))? {
+                return Ok(());
+            }
+            eprintln!("gif slot {slot} is empty or incomplete, using the ROG animation");
+        }
+        self.try_idle(cooler, Screen::Rog)?;
+        Ok(())
+    }
+
+    fn check<T: Transport>(
+        &mut self,
+        cooler: &mut Cooler<T>,
+        sensors: bool,
+        now: Instant,
+    ) -> Result<()> {
+        let expected = match self.shown {
+            Shown::Unknown => return Ok(()),
+            Shown::Idle(screen) => screen,
+            Shown::Sensors(_) => Screen::Sensors,
+        };
+        let was_sensors = expected == Screen::Sensors;
+        // Check on both transitions too: heat can arrive before the next check, and Apply
+        // puts a new screen on the panel just before switching from Always to When hot.
+        if was_sensors == sensors && now.duration_since(self.checked) < CHECK_EVERY {
+            return Ok(());
+        }
+        self.checked = now;
+        let actual = cooler.screen()?;
+        if actual != expected {
+            // An idle choice is the user's to make. Only replace stale readings while cool,
+            // or take the panel back for readings that should still be showing.
+            if actual == Screen::Sensors || was_sensors && sensors {
+                self.shown = Shown::Unknown;
+            } else {
+                self.adopted = Some(actual);
+                self.shown = Shown::Idle(actual);
+            }
+        } else if !sensors
+            && actual == Screen::Rog
+            && self.adopted.is_none()
+            && let Some(slot) = self.idle_gif
+            && cooler.is_playable(Media::Gif, slot)?
+        {
+            // The idle GIF may have been stored again since it was found missing.
+            self.shown = Shown::Unknown;
+        }
         Ok(())
     }
 
@@ -116,22 +172,7 @@ impl Display {
         page: Option<Vec<Line>>,
         now: Instant,
     ) -> Result<()> {
-        if now.duration_since(self.checked) >= CHECK_EVERY {
-            self.checked = now;
-            let expected = match &self.shown {
-                Shown::Unknown => None,
-                Shown::Idle(screen) => Some(*screen),
-                Shown::Sensors(_) => Some(Screen::Sensors),
-            };
-            // The idle GIF may have been stored again since it was found missing.
-            let gif_is_back = match (&self.shown, self.idle_gif) {
-                (Shown::Idle(Screen::Rog), Some(slot)) => cooler.is_playable(Media::Gif, slot)?,
-                _ => false,
-            };
-            if gif_is_back || expected.is_some() && Some(cooler.screen()?) != expected {
-                self.shown = Shown::Unknown;
-            }
-        }
+        self.check(cooler, page.is_some(), now)?;
         match (page, &mut self.shown) {
             (None, Shown::Idle(_)) => {}
             (None, _) => self.idle(cooler)?,
@@ -201,9 +242,13 @@ struct Daemon {
 impl Daemon {
     /// Applies a new configuration without losing what is on the panel or the thermostat's state.
     fn reload(&mut self, config: Config) {
+        let idle_changed = config.idle_gif != self.config.idle_gif;
+        if idle_changed {
+            self.display.adopted = None;
+        }
         let redraw = match &self.display.shown {
             Shown::Sensors(_) => config.lines != self.config.lines,
-            Shown::Idle(_) => config.idle_gif != self.config.idle_gif,
+            Shown::Idle(_) => idle_changed,
             Shown::Unknown => false,
         };
         if redraw {
@@ -451,7 +496,10 @@ mod tests {
 
     #[test]
     fn a_reload_redraws_only_what_it_changes() {
-        let mut c = Cooler::new(Fake::default());
+        let mut c = Cooler::new(Fake {
+            gif: 1 << 3,
+            ..Fake::default()
+        });
         let mut daemon = Daemon {
             config: Config::default(),
             sensors: Sensors::default(),
@@ -477,6 +525,10 @@ mod tests {
         );
 
         daemon.display.draw(&mut c, None, now).unwrap();
+        c.show_clock(true).unwrap();
+        let check = now + CHECK_EVERY;
+        daemon.display.draw(&mut c, None, check).unwrap();
+        assert_eq!(daemon.display.shown, Shown::Idle(Screen::Clock));
         let mut idle_gif = daemon.config.clone();
         idle_gif.idle_gif = Some(3);
         daemon.reload(idle_gif);
@@ -486,6 +538,8 @@ mod tests {
             "the idle screen is picked again"
         );
         assert_eq!(daemon.display.idle_gif, Some(3));
+        daemon.display.draw(&mut c, None, check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Gif(3));
     }
 
     #[test]
@@ -508,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_screen_back_at_the_next_check() {
+    fn keeps_the_clock_while_idle_and_restores_it_after_heat() {
         let mut c = Cooler::new(Fake {
             gif: 0b10,
             ..Fake::default()
@@ -516,11 +570,107 @@ mod tests {
         let mut d = Display::new(Some(1));
         let now = Instant::now();
         d.draw(&mut c, None, now).unwrap();
-        c.show_clock(true).unwrap();
+        c.show_clock(false).unwrap();
+        let before = c.io().commands.len();
         d.draw(&mut c, None, now + Duration::from_secs(5)).unwrap();
+        assert_eq!(c.io().commands.len(), before);
+        let check = now + CHECK_EVERY;
+        d.draw(&mut c, None, check).unwrap();
+        assert_eq!(c.io().commands.len(), before + 1, "only read the screen");
         assert_eq!(c.screen().unwrap(), Screen::Clock);
-        d.draw(&mut c, None, now + Duration::from_secs(40)).unwrap();
+        d.draw(&mut c, page("90"), check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Sensors);
+        d.draw(&mut c, None, check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Clock);
+    }
+
+    #[test]
+    fn switching_pages_catches_choices_between_checks() {
+        let mut c = Cooler::new(Fake {
+            gif: 1,
+            ..Fake::default()
+        });
+        let mut d = Display::new(None);
+        let now = Instant::now();
+        d.draw(&mut c, page("48"), now).unwrap();
+        // Display applies the clock, then changes Always to When hot.
+        c.show_clock(true).unwrap();
+        d.draw(&mut c, None, now).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Clock);
+        // A GIF replaces it just before the machine heats up.
+        c.show(Media::Gif, 0).unwrap();
+        d.draw(&mut c, page("90"), now).unwrap();
+        d.draw(&mut c, None, now).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Gif(0));
+    }
+
+    #[test]
+    fn an_adopted_gif_deleted_while_hot_falls_back_to_the_configured_gif() {
+        let mut c = Cooler::new(Fake {
+            gif: 0b110,
+            ..Fake::default()
+        });
+        let mut d = Display::new(Some(1));
+        let now = Instant::now();
+        d.draw(&mut c, None, now).unwrap();
+        c.show(Media::Gif, 2).unwrap();
+        let check = now + CHECK_EVERY;
+        d.draw(&mut c, None, check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Gif(2));
+        d.draw(&mut c, page("90"), check).unwrap();
+        c.delete(Media::Gif, 2).unwrap();
+        d.draw(&mut c, None, check).unwrap();
         assert_eq!(c.screen().unwrap(), Screen::Gif(1));
+    }
+
+    #[test]
+    fn a_picture_stays_until_heat_but_has_no_slot_to_restore() {
+        let mut c = Cooler::new(Fake {
+            jpg: 1,
+            ..Fake::default()
+        });
+        let mut d = Display::new(None);
+        let now = Instant::now();
+        d.draw(&mut c, None, now).unwrap();
+        c.show(Media::Jpg, 0).unwrap();
+        let check = now + CHECK_EVERY;
+        d.draw(&mut c, None, check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Picture);
+        d.draw(&mut c, page("90"), check).unwrap();
+        d.draw(&mut c, None, check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Rog);
+    }
+
+    #[test]
+    fn a_chosen_rog_animation_is_not_a_missing_gif_fallback() {
+        let mut c = Cooler::new(Fake {
+            gif: 1,
+            ..Fake::default()
+        });
+        let mut d = Display::new(Some(0));
+        let now = Instant::now();
+        d.draw(&mut c, None, now).unwrap();
+        c.show_rog().unwrap();
+        d.draw(&mut c, None, now + CHECK_EVERY).unwrap();
+        d.draw(&mut c, None, now + CHECK_EVERY * 2).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Rog);
+        c.show_sensors(&page("stale").unwrap()).unwrap();
+        d.draw(&mut c, None, now + CHECK_EVERY * 3).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Rog);
+    }
+
+    #[test]
+    fn takes_the_sensor_page_back_at_the_next_check_while_hot() {
+        let mut c = Cooler::new(Fake::default());
+        let mut d = Display::new(None);
+        let now = Instant::now();
+        d.draw(&mut c, page("90"), now).unwrap();
+        c.show_clock(true).unwrap();
+        let check = now + CHECK_EVERY;
+        d.draw(&mut c, page("90"), check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Sensors);
+        d.draw(&mut c, None, check).unwrap();
+        assert_eq!(c.screen().unwrap(), Screen::Rog, "no adoption while hot");
     }
 
     #[test]

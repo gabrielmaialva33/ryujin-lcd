@@ -118,7 +118,8 @@ fn main() -> Result<()> {
     }
     if lock::daemon_is_active() {
         eprintln!(
-            "note: `ryujin run` is active and will take the screen back within a minute or so"
+            "note: `ryujin run` keeps this screen while cool in auto mode; \
+             readings take over while hot or in sensors mode"
         );
     }
     Ok(())

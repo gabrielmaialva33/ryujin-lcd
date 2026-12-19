@@ -74,7 +74,7 @@ pub enum Outcome {
     /// A refresh found the cooler in use, by `ryujin run` or a command: the last status still holds.
     Busy,
     Prepared(Prepared),
-    Done,
+    Done(Action),
 }
 
 /// `ryujin run` holds the lock for a moment every round, and a command for as long as it runs.
@@ -153,7 +153,7 @@ impl Action {
             Self::Show(media, slot, false) => cooler.show(media, slot)?,
             Self::Delete(media, slot) => cooler.delete(media, slot)?,
             Self::Store {
-                file,
+                ref file,
                 slot,
                 replace,
                 show,
@@ -170,7 +170,7 @@ impl Action {
                 })?;
             }
         }
-        Ok(Outcome::Done)
+        Ok(Outcome::Done(self))
     }
 }
 
@@ -247,7 +247,7 @@ mod tests {
                 thread::yield_now();
             }
             done.store(true, Ordering::Relaxed);
-            Ok(Outcome::Done)
+            Ok(Outcome::Busy)
         });
         drop(Job {
             kind: Kind::Upload,

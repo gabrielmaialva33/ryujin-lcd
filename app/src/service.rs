@@ -95,7 +95,7 @@ fn unit_path() -> Result<PathBuf> {
 fn set(on: bool) -> Result<String> {
     if !on {
         systemctl(&["disable", "--now", UNIT])?;
-        return Ok("ryujin run is off and will not start with the session".into());
+        return Ok("Sensor updates are off and will not start with the session".into());
     }
     if !installed() {
         let path = unit_path()?;
@@ -105,7 +105,7 @@ fn set(on: bool) -> Result<String> {
         systemctl(&["daemon-reload"])?;
     }
     systemctl(&["enable", "--now", UNIT])?;
-    Ok("ryujin run is on and starts with the session".into())
+    Ok("Sensor updates are on and start with the session".into())
 }
 
 /// Turns the unit on or off on a thread of its own, so the window keeps drawing meanwhile.
@@ -115,6 +115,10 @@ pub struct Switch {
 }
 
 impl Switch {
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn start(&mut self, on: bool) {
         if self.pending.is_none() {
             let (tx, rx) = channel();
@@ -143,7 +147,7 @@ impl Switch {
 
     /// "Turn on" as the view's primary action when `primary`, "Turn off" as a secondary one.
     pub fn button(&mut self, ui: &mut Ui, active: bool, primary: bool) {
-        if self.pending.is_some() {
+        if self.busy() {
             ui.spinner();
             return;
         }

@@ -68,8 +68,8 @@ Up to three lines of CPU, GPU and water temperature, CPU and GPU load, RAM, pump
 
 ### 🔥 Shows up when it's hot
 
-`ryujin run` keeps your idle GIF (or the ROG animation) on screen and switches to the sensors while the CPU or the
-water is over its limit, with a hold time and a margin so a short spike does not flip it.
+In `auto` mode, `ryujin run` keeps your choice on screen and switches to the sensors while the CPU or the water
+is over its limit, with a hold time and a margin so a short spike does not flip it.
 
 </td>
 </tr>
@@ -86,8 +86,8 @@ unverified are recorded, and nothing plays them by itself.
 
 ### 🤝 Shares the cooler
 
-Commands take a lock on the device; `ryujin run` skips its rounds meanwhile and takes the screen back within a minute
-or so. Unplugging and suspend are retried every few seconds.
+Commands take a lock on the device; `ryujin run` skips its rounds meanwhile. Unplugging and suspend are retried
+every few seconds.
 
 </td>
 <td valign="top">
@@ -157,8 +157,9 @@ slot without `--force`.
 </tr>
 </table>
 
-For a window instead of the command line, follow the USB access step above. With Rust 1.95 or newer
-and OpenGL on Wayland or X11:
+For a window instead of the command line, follow steps 1 and 2 of [Quick start](#quick-start).
+The app looks for `ryujin` beside it or on `PATH` for sensor updates. With Rust 1.95 or newer and
+OpenGL on Wayland or X11:
 
 ```sh
 cargo install --path app --root ~/.local
@@ -189,11 +190,19 @@ previews it on the drawing; **Apply** (Ctrl+Enter) puts it on the panel and **Re
 A file dropped on the window, or chosen with **Upload file…** (Ctrl+O), is converted and previewed
 first; it is stored only when you apply, in the first free slot or the one you pick. Brightness applies
 as soon as you let go of the slider. Closing the window during an upload cancels it and waits for the
-cleanup. **Sensor page** edits the CLI configuration and previews the saved layout. For each line,
+cleanup.
+
+Choose **Sensors** and press **Apply** to keep the readings on screen, even after you close the
+window. This sets **Show** to **Always** and starts updates if they are off, now and with each
+session. Apply the animation, a file or the clock and **Show** goes back to **When hot** once the
+new screen is up. **Store only** leaves it alone.
+
+**Sensor page** edits the CLI configuration and previews the saved layout. For each line,
 pick a preset from the arrow next to **Sensors** or type an expression such as `cpu+cpu_load` or
 `driver/temp1`. Changes save by themselves and `ryujin run` picks them up within a few seconds;
-**Edit TOML** edits the file itself and keeps its comments. **Turn on** starts `ryujin run` now and
-with every session (it installs and enables the systemd user unit), and **Turn off** stops it.
+**Edit TOML** keeps the file's comments and waits for **Save**. **Turn off** stops updates and
+keeps them from starting with the session. **Turn on** starts them again. Like applying **Sensors**,
+it installs the systemd user unit if missing and enables it.
 Ctrl+1 and Ctrl+2 switch pages, F5 reads the cooler again.
 
 ## Commands
@@ -213,8 +222,23 @@ ryujin run --mode sensors     # always the sensors
 ryujin config                 # default configuration and where to save it
 ```
 
-`ryujin <command> --help` explains each one. When `ryujin run` is active, a one-off command still works: it waits for
-the lock, and the daemon takes the screen back afterwards.
+`ryujin <command> --help` explains each one. When `ryujin run` is active, a one-off command still works:
+it waits for the lock and leaves the configuration alone.
+
+### `ryujin run`
+
+In `auto` mode the panel starts on the configured idle GIF or the ROG animation. While the machine
+is cool, put something else on the panel from the app or the command line and it stays there.
+When the machine gets hot, the readings take over. Once it cools down, the animation, GIF or clock
+comes back. The cooler does not report the clock format or which picture it shows, so a clock
+comes back in 24-hour format and a picture gives way to the configured idle screen. A deleted or
+incomplete GIF also falls back to that screen. Changing `idle_gif` or restarting `ryujin run`
+resets the choice.
+
+In `sensors` mode the readings stay up even while cool. While readings are due, `ryujin run` puts
+them back at the next panel check if another command changed the screen. It checks on the first
+round at least 30 seconds after the last check and when switching to or from the readings.
+`--mode` overrides the [configuration](#configuration) until `ryujin run` stops.
 
 ### Uploads that clean up
 
