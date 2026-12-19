@@ -37,7 +37,10 @@ upload.
 
 - `src/lib.rs` exposes the shared modules to the CLI and the `app/` workspace member.
 - `app/src/main.rs`: eframe/egui window, confirmations, refresh timer, keyboard shortcuts and
-  shutdown. `mirror.rs` draws the LCD at its real size from what the cooler reports. `gallery.rs`
+  shutdown. Two pages, Display and Sensor page, each with the panel drawing on the left. On Display
+  a pick (`Pick`) or a converted file is only previewed; Apply sends it, because a screen change
+  takes one to three seconds and an upload much longer (explicit apply, GNOME HIG). `pick_action`
+  decides whether Apply has anything to do. Brightness stays instant. `mirror.rs` draws the LCD at its real size from what the cooler reports. `gallery.rs`
   decodes the kept copies (`copies.rs`) on a thread of its own, for the slot thumbnails and the
   playing GIF; a slot without a copy can take one from its original file, which sends nothing to
   the cooler. `tray.rs` is `ryujin-app --tray`: a StatusNotifierItem (`ksni`, blocking API on

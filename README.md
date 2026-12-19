@@ -166,11 +166,17 @@ it. The app refreshes every ten seconds
 and draws the panel as the cooler reports it. The cooler cannot send its files back, so `ryujin` keeps
 a copy of each file it stores in `~/.local/state/ryujin/copies`, and the app shows those as slot
 thumbnails and plays the GIF on screen. For a slot filled before that, or by Armoury Crate, pick its
-original file in **Stored files**: nothing is sent to the cooler. Drop a file on the window to upload it. Ctrl+1 to Ctrl+4
-switch sections, F5 reads the cooler again and Ctrl+O picks a file.
-Use **Slots** to show or delete files and **Upload** to convert and store one. Closing the window during
-an upload requests cancellation and waits for cleanup. **Run settings** edits the CLI configuration;
-use the TOML editor to preserve comments. Restart `ryujin run` after saving to pick up changes.
+original file under **Your files**: nothing is sent to the cooler.
+
+The window has two pages. **Display** keeps a drawing of the panel on the left and what it can show on
+the right: the ROG animation, your files, the clock (24- or 12-hour) or the sensor page. Picking one
+previews it on the drawing; **Apply** (Ctrl+Enter) puts it on the panel and **Revert** (Esc) drops it.
+A file dropped on the window, or chosen with **Upload file…** (Ctrl+O), is converted and previewed
+first; it is stored only when you apply, in the first free slot or the one you pick. Brightness applies
+as soon as you let go of the slider. Closing the window during an upload cancels it and waits for the
+cleanup. **Sensor page** edits the CLI configuration, with a preview of the page; use the TOML editor to
+keep comments, and restart `ryujin run` after saving. Ctrl+1 and Ctrl+2 switch pages, F5 reads the
+cooler again.
 
 ## Commands
 
