@@ -1,0 +1,29 @@
+# ~/.config/ryujin/config.toml, read by `ryujin run`.
+
+# "auto": the idle screen, and the sensors while the machine is hot.
+# "sensors": always the sensors.
+mode = "auto"
+
+# Seconds between readings, 1 to 60.
+interval = 2
+
+# Stored GIF for the idle screen (see `ryujin status`). Without it, or if it was deleted:
+# the ROG animation.
+# idle_gif = 0
+
+# One to three lines. Sensors: cpu, gpu, water (temperatures), cpu_load, gpu_load, ram (percent),
+# pump, fan (RPM), or a hwmon file such as "nct6798/fan2". Join them with "+" to share a line:
+# "cpu+cpu_load", up to four. Labels are plain ASCII, up to 18 characters.
+lines = [
+    { label = "CPU", sensor = "cpu" },
+    { label = "Water", sensor = "water" },
+    { label = "Pump", sensor = "pump" },
+]
+
+# When "auto" counts the machine as hot: either limit, for `hold` seconds.
+# It is cool again after `hold` seconds more than `margin` degrees below both.
+[hot]
+cpu = 75.0
+water = 45.0
+margin = 5.0
+hold = 10
