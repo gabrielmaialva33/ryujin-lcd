@@ -69,11 +69,7 @@ enum Command {
 fn main() -> Result<()> {
     let command = Cli::parse().command;
     match command {
-        Command::Run { mode } => {
-            let mut config = Config::load()?;
-            config.mode = mode.unwrap_or(config.mode);
-            return daemon::run(config, &stop_signal()?);
-        }
+        Command::Run { mode } => return daemon::run(mode, &stop_signal()?),
         Command::Config => {
             eprintln!("# save as {}", Config::path()?.display());
             print!("{}", config::DEFAULT);

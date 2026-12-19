@@ -108,9 +108,13 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
-        let path = Self::path()?;
+        Self::load_from(&Self::path()?)
+    }
+
+    /// The defaults when the file does not exist.
+    pub fn load_from(path: &std::path::Path) -> Result<Self> {
         let what = || format!("in {}", path.display());
-        match std::fs::read_to_string(&path) {
+        match std::fs::read_to_string(path) {
             Ok(text) => Self::parse(&text).with_context(what),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(what),

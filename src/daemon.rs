@@ -1,8 +1,10 @@
 //! `ryujin run`: keeps the screen fed and picks what it shows.
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 
@@ -150,6 +152,45 @@ impl Display {
     }
 }
 
+/// Notices when the configuration file changes, so an edit applies at the next round without a
+/// restart. The desktop app replaces the file atomically; an editor that writes it in place may
+/// be read half-written, which fails to parse and is read again at its next change.
+struct Watch {
+    path: PathBuf,
+    stamp: Option<(Option<SystemTime>, u64)>,
+    /// `ryujin run --mode` wins over the file, before and after a reload.
+    mode: Option<Mode>,
+}
+
+impl Watch {
+    fn new(path: PathBuf, mode: Option<Mode>) -> Self {
+        let stamp = Self::stamp(&path);
+        Self { path, stamp, mode }
+    }
+
+    fn stamp(path: &PathBuf) -> Option<(Option<SystemTime>, u64)> {
+        fs::metadata(path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()))
+    }
+
+    fn load(&self) -> Result<Config> {
+        let mut config = Config::load_from(&self.path)?;
+        config.mode = self.mode.unwrap_or(config.mode);
+        Ok(config)
+    }
+
+    /// The new configuration once the file changed (created, edited or removed).
+    fn changed(&mut self) -> Option<Result<Config>> {
+        let stamp = Self::stamp(&self.path);
+        if stamp == self.stamp {
+            return None;
+        }
+        self.stamp = stamp;
+        Some(self.load())
+    }
+}
+
 struct Daemon {
     config: Config,
     sensors: Sensors,
@@ -158,6 +199,21 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// Applies a new configuration without losing what is on the panel or the thermostat's state.
+    fn reload(&mut self, config: Config) {
+        let redraw = match &self.display.shown {
+            Shown::Sensors(_) => config.lines != self.config.lines,
+            Shown::Idle(_) => config.idle_gif != self.config.idle_gif,
+            Shown::Unknown => false,
+        };
+        if redraw {
+            self.display.shown = Shown::Unknown;
+        }
+        self.display.idle_gif = config.idle_gif;
+        self.thermostat.limits = config.hot.clone();
+        self.config = config;
+    }
+
     fn tick<T: Transport>(&mut self, cooler: &mut Cooler<T>) -> Result<()> {
         let coolant = cooler.coolant()?;
         let now = Instant::now();
@@ -225,10 +281,12 @@ impl Daemon {
     }
 }
 
-/// Runs until `stop` gets a message. Unplugging and suspend are retried.
-pub fn run(config: Config, stop: &Receiver<()>) -> Result<()> {
+/// Runs until `stop` gets a message, with the configuration file read again whenever it changes.
+/// Unplugging and suspend are retried.
+pub fn run(mode: Option<Mode>, stop: &Receiver<()>) -> Result<()> {
     let _only_one = lock::daemon()?;
-    let interval = Duration::from_secs(config.interval);
+    let mut watch = Watch::new(Config::path()?, mode);
+    let config = watch.load()?;
     let mut daemon = Daemon {
         sensors: Sensors::default(),
         thermostat: Thermostat::new(config.hot.clone()),
@@ -238,6 +296,15 @@ pub fn run(config: Config, stop: &Receiver<()>) -> Result<()> {
     let mut connection = None;
     let mut last_error = String::new();
     loop {
+        match watch.changed() {
+            None => {}
+            Some(Ok(config)) => {
+                eprintln!("{} changed, using it", watch.path.display());
+                daemon.reload(config);
+            }
+            Some(Err(e)) => eprintln!("{e:#}; keeping the previous settings"),
+        }
+        let interval = Duration::from_secs(daemon.config.interval);
         let wait = match daemon.step(&mut connection) {
             Ok(()) => {
                 if !last_error.is_empty() {
@@ -353,6 +420,72 @@ mod tests {
             label: "CPU".into(),
             value: value.into(),
         }])
+    }
+
+    #[test]
+    fn notices_edits_to_the_configuration_file() {
+        let dir = std::env::temp_dir().join(format!("ryujin-watch-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let _ = fs::remove_file(&path);
+        let mut watch = Watch::new(path.clone(), None);
+        assert!(watch.changed().is_none(), "no file and no change");
+        assert_eq!(watch.load().unwrap(), Config::default());
+
+        fs::write(&path, "interval = 7").unwrap();
+        assert_eq!(watch.changed().unwrap().unwrap().interval, 7);
+        assert!(watch.changed().is_none(), "read once per change");
+
+        fs::write(&path, "interval = 700").unwrap();
+        assert!(watch.changed().unwrap().is_err(), "a bad file is reported");
+        fs::write(&path, "mode = \"auto\"\ninterval = 3").unwrap();
+        let mut forced = Watch::new(path.clone(), Some(Mode::Sensors));
+        assert_eq!(forced.load().unwrap().mode, Mode::Sensors, "--mode wins");
+        assert!(forced.changed().is_none());
+        assert_eq!(watch.changed().unwrap().unwrap().interval, 3);
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(watch.changed().unwrap().unwrap(), Config::default());
+        let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_reload_redraws_only_what_it_changes() {
+        let mut c = Cooler::new(Fake::default());
+        let mut daemon = Daemon {
+            config: Config::default(),
+            sensors: Sensors::default(),
+            thermostat: Thermostat::new(Hot::default()),
+            display: Display::new(None),
+        };
+        let now = Instant::now();
+        daemon.display.draw(&mut c, page("48"), now).unwrap();
+
+        let mut same_lines = Config::default();
+        same_lines.hot.cpu = 60.0;
+        daemon.reload(same_lines);
+        assert!(matches!(daemon.display.shown, Shown::Sensors(_)));
+        assert_eq!(daemon.thermostat.limits.cpu, 60.0);
+
+        let mut other_lines = Config::default();
+        other_lines.lines.pop();
+        daemon.reload(other_lines);
+        assert_eq!(
+            daemon.display.shown,
+            Shown::Unknown,
+            "the page is drawn again"
+        );
+
+        daemon.display.draw(&mut c, None, now).unwrap();
+        let mut idle_gif = daemon.config.clone();
+        idle_gif.idle_gif = Some(3);
+        daemon.reload(idle_gif);
+        assert_eq!(
+            daemon.display.shown,
+            Shown::Unknown,
+            "the idle screen is picked again"
+        );
+        assert_eq!(daemon.display.idle_gif, Some(3));
     }
 
     #[test]
