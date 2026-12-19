@@ -1,0 +1,17 @@
+# The tray icon of ryujin-app, started with the desktop session. Install with
+#   cp contrib/ryujin-tray.service ~/.config/systemd/user/
+#   systemctl --user enable --now ryujin-tray.service
+# It only reads the cooler, and skips a reading while another program holds the cooler.
+[Unit]
+Description=Ryujin LCD tray icon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/ryujin-app --tray
+# Starting before the panel's tray fails; it is tried again until the tray is there.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
