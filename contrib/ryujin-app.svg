@@ -1,17 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <!-- The app icon: the README header's icon, the pump cap's coolant ring around a small screen. -->
+  <!-- The pump cap's ring around a small screen. -->
   <defs>
-    <linearGradient id="coolant" x1="0" y1="1" x2="1" y2="0">
-      <stop offset="0" stop-color="#2563EB"/>
-      <stop offset="0.55" stop-color="#22D3EE"/>
-      <stop offset="1" stop-color="#A5F3FC"/>
+    <linearGradient id="signal" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#D3121E"/>
+      <stop offset="0.55" stop-color="#F51928"/>
+      <stop offset="1" stop-color="#FF4D57"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="54" fill="#11161D" stroke="#262C36" stroke-width="4"/>
-  <circle cx="128" cy="128" r="84" fill="none" stroke="#1E252F" stroke-width="24"/>
-  <circle cx="128" cy="128" r="84" fill="none" stroke="url(#coolant)" stroke-width="17" stroke-linecap="round" stroke-dasharray="408 120" transform="rotate(-60 128 128)"/>
-  <rect x="79" y="91" width="98" height="74" rx="10" fill="#05070A" stroke="#2A313C" stroke-width="3"/>
-  <rect x="90" y="106" width="30" height="7" rx="3.5" fill="#D6DBE2"/><rect x="138" y="106" width="28" height="7" rx="3.5" fill="#FFFFFF"/>
-  <rect x="90" y="124" width="25" height="7" rx="3.5" fill="#D6DBE2"/><rect x="144" y="124" width="22" height="7" rx="3.5" fill="#FFFFFF"/>
-  <rect x="90" y="142" width="33" height="7" rx="3.5" fill="#D6DBE2"/><rect x="133" y="142" width="33" height="7" rx="3.5" fill="#FFFFFF"/>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#121214" stroke="#2C2C31" stroke-width="4"/>
+  <circle cx="128" cy="128" r="84" fill="none" stroke="#242428" stroke-width="24"/>
+  <circle cx="128" cy="128" r="84" fill="none" stroke="url(#signal)" stroke-width="17" stroke-linecap="round" stroke-dasharray="408 120" transform="rotate(-60 128 128)"/>
+  <rect x="79" y="91" width="98" height="74" rx="10" fill="#0A0A0B" stroke="#2C2C31" stroke-width="3"/>
+  <rect x="90" y="106" width="30" height="7" rx="3.5" fill="#B3B3B3"/><rect x="138" y="106" width="28" height="7" rx="3.5" fill="#F2F2F2"/>
+  <rect x="90" y="124" width="25" height="7" rx="3.5" fill="#B3B3B3"/><rect x="144" y="124" width="22" height="7" rx="3.5" fill="#F2F2F2"/>
+  <rect x="90" y="142" width="33" height="7" rx="3.5" fill="#B3B3B3"/><rect x="133" y="142" width="33" height="7" rx="3.5" fill="#F2F2F2"/>
 </svg>
