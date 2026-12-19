@@ -4,12 +4,11 @@
 use std::f32::consts::TAU;
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui,
-    pos2, vec2,
+    Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, Ui, pos2, vec2,
 };
 use ryujin_lcd::protocol::{HEIGHT, Screen, WIDTH};
 
-use crate::theme::{self, BEZEL, BEZEL_EDGE, COOLANT, DEEP, DIM, LIGHT, TEXT};
+use crate::theme::{self, ACCENT, DIM, RED, RISE, SIGNAL, TEXT};
 
 pub enum Content<'a> {
     Offline,
@@ -24,28 +23,14 @@ pub enum Content<'a> {
     },
 }
 
-const MARGIN: f32 = 16.0;
-
 pub fn size() -> eframe::egui::Vec2 {
-    vec2(WIDTH as f32 + 2.0 * MARGIN, HEIGHT as f32 + 2.0 * MARGIN)
+    vec2(WIDTH as f32, HEIGHT as f32)
 }
 
-pub fn show(ui: &mut Ui, content: &Content) -> Rect {
-    let (rect, _) = ui.allocate_exact_size(size(), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect(
-        rect,
-        CornerRadius::same(20),
-        BEZEL,
-        Stroke::new(1.5, BEZEL_EDGE),
-        StrokeKind::Inside,
-    );
-    let screen = Rect::from_min_size(
-        rect.min + vec2(MARGIN, MARGIN),
-        vec2(WIDTH as f32, HEIGHT as f32),
-    );
-    painter.rect_filled(screen, CornerRadius::same(6), Color32::BLACK);
-    let painter = painter.with_clip_rect(screen);
+pub fn show(ui: &mut Ui, content: &Content) {
+    let (screen, _) = ui.allocate_exact_size(size(), Sense::hover());
+    let painter = ui.painter_at(screen);
+    painter.rect_filled(screen, 0, Color32::BLACK);
     let c = screen.center();
     match content {
         Content::Offline => {
@@ -86,7 +71,6 @@ pub fn show(ui: &mut Ui, content: &Content) -> Rect {
             }
         }
     }
-    rect
 }
 
 /// A file the cooler holds with no copy kept here.
@@ -107,14 +91,10 @@ fn stored(painter: &eframe::egui::Painter, c: Pos2, name: &str) {
     );
 }
 
-/// The built-in animation, drawn as the coolant ring of the README icon.
+/// The built-in animation, represented by the ring from the app icon.
 pub fn ring(painter: &eframe::egui::Painter, c: Pos2, scale: f32) {
     let r = 72.0 * scale;
-    painter.circle_stroke(
-        c,
-        r,
-        Stroke::new(16.0 * scale, Color32::from_rgb(0x12, 0x18, 0x20)),
-    );
+    painter.circle_stroke(c, r, Stroke::new(16.0 * scale, RISE));
     let steps = 48;
     let start = -0.25 * TAU;
     let sweep = 0.78 * TAU;
@@ -126,16 +106,16 @@ pub fn ring(painter: &eframe::egui::Painter, c: Pos2, scale: f32) {
             c + r * vec2(a.cos(), a.sin())
         };
         let color = if t0 < 0.55 {
-            theme::lerp(DEEP, COOLANT, t0 / 0.55)
+            theme::lerp(RED, SIGNAL, t0 / 0.55)
         } else {
-            theme::lerp(COOLANT, LIGHT, (t0 - 0.55) / 0.45)
+            theme::lerp(SIGNAL, ACCENT, (t0 - 0.55) / 0.45)
         };
         painter.add(Shape::line_segment(
             [point(t0), point(t1)],
             Stroke::new(10.0 * scale, color),
         ));
     }
-    painter.circle_filled(c, 5.0 * scale, LIGHT);
+    painter.circle_filled(c, 5.0 * scale, ACCENT);
 }
 
 /// The firmware's clock page shows only the time; the date here helps tell it from a picture.

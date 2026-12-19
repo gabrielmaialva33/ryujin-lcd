@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense,
-    Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, ViewportCommand, pos2, vec2,
+    Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, ViewportCommand, pos2, vec2,
 };
 use ryujin_lcd::config::{Config, Hot};
 use ryujin_lcd::lock;
@@ -20,7 +20,7 @@ use ryujin_lcd::sensors::{Reading, Sensors};
 
 use gallery::Gallery;
 use settings::Settings;
-use theme::{ACCENT, AMBER, COOLANT, DIM, FAINT, HEAT, INK, LIGHT, LINE, PANEL, RISE, TEXT};
+use theme::{ACCENT, AMBER, DIM, EDGE, FAINT, HEAT, INK, LINE, PANEL, RED, RISE, SIGNAL, TEXT};
 use worker::{Action, Job, Kind, Outcome, Prepared, Status};
 
 const REFRESH: Duration = Duration::from_secs(10);
@@ -372,17 +372,11 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-            let painter = ui.painter();
-            painter.circle_stroke(rect.center(), 10.0, Stroke::new(4.0, COOLANT));
-            painter.circle_filled(rect.center(), 3.0, LIGHT);
-            ui.label(
-                RichText::new("ryujin-lcd")
-                    .font(theme::bold(18.0))
-                    .color(TEXT),
-            );
+            let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+            mirror::ring(ui.painter(), rect.center(), 0.19);
+            ui.heading("Ryujin LCD");
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         match &self.status {
             Some(status) => {
                 ui.label(RichText::new(status.model).color(TEXT));
@@ -396,120 +390,132 @@ impl App {
                 ui.label(RichText::new("Looking for the cooler").color(DIM));
             }
         }
-        ui.add_space(24.0);
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
         for (key, (section, label)) in SECTIONS.into_iter().enumerate() {
-            let item = nav_item(ui, label, self.section == section)
-                .on_hover_text(format!("Ctrl+{}", key + 1));
+            let item = nav_item(ui, label, self.section == section, key + 1);
             if item.clicked() {
                 self.section = section;
             }
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
-                let color = if self.daemon { ACCENT } else { FAINT };
-                ui.painter().circle_filled(rect.center(), 4.0, color);
-                let text = if self.daemon {
-                    "ryujin run is running"
-                } else {
-                    "ryujin run is off"
-                };
-                ui.label(RichText::new(text).color(DIM).small());
-            })
-            .response
-            .on_hover_text(
-                "`ryujin run` shows the sensor page while the machine is hot, and takes the \
-                 screen back a minute or so after you change it here.",
-            );
-            if let Some(status) = &self.status {
-                ui.add_space(6.0);
+        if let Some(status) = &self.status {
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 storage_meter(ui, &status.storage);
-            }
-        });
+            });
+        }
     }
 
     /// The panel on the left: what it shows, or the preview of what was picked.
     fn panel_column(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut action = None;
-        let (content, previewing) = self.panel_content(ui);
-        mirror::show(ui, &content);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
-            let (dot, text) = match (&self.status, previewing) {
-                (None, _) => (FAINT, "No cooler".to_owned()),
-                (Some(_), Some(text)) => (ACCENT, text),
-                (Some(status), None) => {
-                    (DIM, format!("On the panel: {}", screen_name(status.screen)))
-                }
-            };
-            ui.painter().circle_filled(rect.center(), 4.0, dot);
-            ui.label(RichText::new(text).color(TEXT));
-        });
-        let Some(status) = &self.status else {
-            ui.add_space(16.0);
-            match &self.offline {
-                Some(error) => offline(ui, error),
-                None => {
-                    ui.label(RichText::new("Reading the cooler…").color(DIM));
-                }
-            }
-            return None;
+        let height = ui.available_height();
+        let padding = if height >= 680.0 { 24 } else { 16 };
+        let card = theme::card().inner_margin(Margin::symmetric(16, padding));
+        ui.set_width(mirror::size().x + card.total_margin().sum().x);
+        ui.spacing_mut().item_spacing.y = if height >= 696.0 {
+            16.0
+        } else if height >= 640.0 {
+            12.0
+        } else {
+            8.0
         };
-        ui.add_space(24.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Brightness").color(DIM));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{}%", self.brightness))
-                        .font(theme::mono(15.0))
-                        .color(TEXT),
-                );
-            });
-        });
-        ui.spacing_mut().slider_width = mirror::size().x;
-        let slider = ui
-            .add_enabled(
-                self.job.is_none(),
-                egui::Slider::new(&mut self.brightness, 0..=100).show_value(false),
-            )
-            .on_hover_text("Applies when you let go.");
-        let down = slider.is_pointer_button_down_on() || slider.dragged();
-        if !down && (self.dragging || slider.changed()) {
-            action = Some(Action::Brightness(self.brightness));
-        }
-        self.dragging = down;
-        ui.add_space(24.0);
-        let water = status.coolant.temperature;
-        let limit = self.hot.water;
-        ui.label(RichText::new("Coolant").color(DIM));
-        ui.label(
-            RichText::new(format!("{water:.1} °C"))
-                .font(theme::mono(36.0))
-                .color(heat_color(water, limit, ACCENT)),
-        );
-        gauge(ui, water, limit);
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 32.0;
-            for (label, value) in [
-                ("Pump", status.coolant.pump_rpm),
-                ("Pump fan", status.coolant.fan_rpm),
-            ] {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(label).color(DIM));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(
-                            RichText::new(value.to_string())
-                                .font(theme::mono(22.0))
-                                .color(TEXT),
-                        );
-                        ui.label(RichText::new("rpm").color(DIM));
+        let background = ui.painter().add(Shape::Noop);
+        let bezel = Frame::NONE
+            .inner_margin(Margin::symmetric(17, padding + 1))
+            .show(ui, |ui| {
+                let (content, preview) = self.panel_content(ui);
+                ui.horizontal(|ui| {
+                    let (caption, color, name) = match (&self.status, preview) {
+                        (None, _) => ("No cooler", DIM, String::new()),
+                        (Some(_), Some(name)) => ("Preview", ACCENT, name),
+                        (Some(status), None) => ("On panel", DIM, screen_name(status.screen)),
+                    };
+                    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 4.0, color);
+                    ui.label(RichText::new(caption).color(color));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(name).font(theme::bold(15.0)));
                     });
                 });
+                mirror::show(ui, &content);
+                if self.status.is_some() {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let label = ui
+                            .horizontal(|ui| {
+                                let label = ui.label("Brightness");
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}%", self.brightness))
+                                            .font(theme::bold(15.0)),
+                                    );
+                                });
+                                label
+                            })
+                            .inner;
+                        ui.spacing_mut().slider_width = ui.available_width();
+                        ui.visuals_mut().selection.bg_fill = DIM;
+                        ui.visuals_mut().widgets.inactive.bg_fill = EDGE;
+                        let slider = ui
+                            .add_enabled(
+                                self.job.is_none(),
+                                egui::Slider::new(&mut self.brightness, 0..=100)
+                                    .show_value(false)
+                                    .trailing_fill(true),
+                            )
+                            .labelled_by(label.id)
+                            .on_hover_text("Applies when you let go.");
+                        let down = slider.is_pointer_button_down_on() || slider.dragged();
+                        if !down && (self.dragging || slider.changed()) {
+                            action = Some(Action::Brightness(self.brightness));
+                        }
+                        self.dragging = down;
+                    });
+                }
+            });
+        ui.painter().set(
+            background,
+            theme::plate(bezel.response.rect, RISE, Stroke::new(1.0, EDGE)),
+        );
+        let status = self.status.as_ref()?;
+        ui.add_space(8.0);
+        card.show(ui, |ui| {
+            ui.set_min_height(ui.available_height());
+            let water = status.coolant.temperature;
+            let limit = self.hot.water;
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 44.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.heading("Coolant");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{water:.1}°C"))
+                                .font(theme::bold(32.0))
+                                .color(heat_color(water, limit)),
+                        );
+                    });
+                },
+            );
+            gauge(ui, water, limit);
+            if ui.available_height() >= 112.0 {
+                ui.add_space(8.0);
             }
+            ui.separator();
+            ui.columns_const(|[pump, fan]| {
+                for (ui, label, value) in [
+                    (pump, "Pump", status.coolant.pump_rpm),
+                    (fan, "Pump fan", status.coolant.fan_rpm),
+                ] {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.weak(label);
+                    ui.horizontal(|ui| {
+                        ui.heading(value.to_string());
+                        ui.weak("rpm");
+                    });
+                }
+            });
         });
         action
     }
@@ -528,7 +534,7 @@ impl App {
         };
         let h24 = self.clock_shown.unwrap_or(true);
         if self.section == Section::Settings {
-            let caption = "Preview of the sensor page".to_owned();
+            let caption = "Saved sensor page".to_owned();
             return (content(Screen::Sensors, None, h24), Some(caption));
         }
         if let Some(file) = &self.file {
@@ -536,13 +542,13 @@ impl App {
                 Media::Gif => Screen::Gif(SLOTS),
                 Media::Jpg => Screen::Picture,
             };
-            let caption = "Preview of the new file".to_owned();
+            let caption = "New file".to_owned();
             return (content(screen, self.preview.as_ref(), h24), Some(caption));
         }
         let previewing = self.pending().is_some();
         match (self.pick, self.mode) {
             (Some(pick), _) if previewing => {
-                let caption = Some(format!("Preview: {}", pick_name(pick)));
+                let caption = Some(pick_name(pick));
                 let content = match pick {
                     Pick::Rog => content(Screen::Rog, None, h24),
                     Pick::Clock(format) => content(Screen::Clock, None, format),
@@ -559,7 +565,7 @@ impl App {
             }
             (_, Some(Mode::Sensors)) if status.screen != Screen::Sensors => (
                 content(Screen::Sensors, None, h24),
-                Some("Preview of the sensor page".to_owned()),
+                Some("Sensor page".to_owned()),
             ),
             _ => {
                 let file = match status.screen {
@@ -574,16 +580,11 @@ impl App {
     fn display_view(&mut self, ui: &mut Ui) -> Option<Action> {
         let status = self.status.as_ref()?;
         let mut action = None;
-        ui.label(
-            RichText::new("What the panel shows")
-                .font(theme::bold(20.0))
-                .color(TEXT),
-        );
-        ui.add_space(12.0);
         let before = self.shown_mode();
         let mut mode = before;
         theme::segmented(
             ui,
+            ui.available_width(),
             &mut mode,
             &[
                 (Mode::Rog, "Animation"),
@@ -609,120 +610,133 @@ impl App {
                 Mode::Sensors => None,
             };
         }
-        ui.add_space(20.0);
+        ui.add_space(12.0);
         let mut adopt = None;
         let mut browse = None;
-        match mode {
-            Mode::Rog => {
-                let current = self.pick.unwrap_or(Pick::Rog) == Pick::Rog;
-                ui.horizontal(|ui| {
-                    if option_tile(ui, "ROG animation", current, |p, r| {
-                        mirror::ring(p, r.center(), 0.5);
-                    })
-                    .clicked()
-                    {
-                        self.pick = Some(Pick::Rog);
-                    }
-                });
+        theme::page_body(ui, "display", |ui| {
+            if self.daemon && mode != Mode::Sensors {
+                ui.weak("ryujin run can switch the panel back to the sensor page.");
                 ui.add_space(8.0);
-                ui.label(RichText::new("The animation built into the cooler.").color(DIM));
             }
-            Mode::Clock => {
-                let picked = match self.pick {
-                    Some(Pick::Clock(format)) => format,
-                    _ => self.clock_shown.unwrap_or(true),
-                };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    for (format, label) in [(true, "24-hour"), (false, "12-hour")] {
-                        let tile = option_tile(ui, label, picked == format, |p, r| {
-                            mirror::clock(p, r.center(), format, 0.42);
-                        });
-                        if tile.clicked() {
-                            self.pick = Some(Pick::Clock(format));
+            match mode {
+                Mode::Rog => {
+                    let current = self.pick.unwrap_or(Pick::Rog) == Pick::Rog;
+                    theme::heading(ui, "Built-in animation", 18.0);
+                    ui.weak("The cooler plays the ROG animation without using a file slot.");
+                    ui.horizontal_centered(|ui| {
+                        let width = mirror::size().x;
+                        ui.add_space((ui.available_width() - width) / 2.0);
+                        if option_tile(ui, width, "ROG animation", current, |p, r| {
+                            mirror::ring(p, r.center(), 1.0);
+                        })
+                        .clicked()
+                        {
+                            self.pick = Some(Pick::Rog);
                         }
+                    });
+                }
+                Mode::Clock => {
+                    let picked = match self.pick {
+                        Some(Pick::Clock(format)) => format,
+                        _ => self.clock_shown.unwrap_or(true),
+                    };
+                    theme::heading(ui, "Time format", 18.0);
+                    ui.weak("Apply sets the clock to this computer's local time.");
+                    ui.horizontal_centered(|ui| {
+                        let width = ((ui.available_width() - 24.0) / 2.0).min(mirror::size().x);
+                        ui.add_space((ui.available_width() - width * 2.0 - 16.0) / 2.0);
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        for (format, label) in [(true, "24-hour"), (false, "12-hour")] {
+                            let tile = option_tile(ui, width, label, picked == format, |p, r| {
+                                mirror::clock(p, r.center(), format, r.width() / mirror::size().x);
+                            });
+                            if tile.clicked() {
+                                self.pick = Some(Pick::Clock(format));
+                            }
+                        }
+                    });
+                }
+                Mode::Sensors => {
+                    theme::heading(ui, "Sensor readings", 18.0);
+                    ui.weak("ryujin run controls when readings appear and keeps them up to date.");
+                    if !self.daemon {
+                        ui.add_space(8.0);
+                        ui.colored_label(
+                            AMBER,
+                            "ryujin run is off. Start it to show readings on the panel:",
+                        );
+                        ui.monospace("systemctl --user start ryujin");
                     }
-                });
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("The cooler takes the time from this computer when you apply.")
-                        .color(DIM),
-                );
-            }
-            Mode::Sensors => {
-                ui.label("The sensor page shows the lines set under Sensor page.");
-                ui.label(
-                    RichText::new("`ryujin run` draws it and keeps its readings current.")
-                        .color(DIM),
-                );
-                ui.add_space(8.0);
-                if !self.daemon {
-                    ui.label(
-                        RichText::new(
-                            "ryujin run is off, so nothing would keep it current. Start it with \
-                             `systemctl --user start ryujin`.",
-                        )
-                        .color(AMBER),
-                    );
-                    ui.add_space(8.0);
+                    ui.add_space(12.0);
+                    if theme::secondary(ui, "Edit sensor page").clicked() {
+                        self.section = Section::Settings;
+                    }
                 }
-                if theme::secondary(ui, "Edit the lines").clicked() {
-                    self.section = Section::Settings;
+                Mode::Files => {
+                    (adopt, browse, action) = self.files(ui);
                 }
             }
-            Mode::Files => {
-                (adopt, browse, action) = self.files(ui);
-            }
-        }
-        ui.add_space(28.0);
-        ui.separator();
-        ui.add_space(12.0);
+        });
         let pending = self.pending();
         let (mut apply, mut store_only, mut revert) = (false, false, false);
-        ui.horizontal(|ui| {
-            let summary = match (&pending, mode) {
-                (Some(Action::Store { slot, replace, .. }), _) => {
-                    let media = self.library;
-                    if *replace {
-                        format!(
-                            "Replaces {} and shows the new file.",
-                            slot_name(media, *slot)
-                        )
-                    } else {
-                        format!("Stores it in {} and shows it.", slot_name(media, *slot))
-                    }
-                }
-                (Some(_), _) => "Apply to put the preview on the panel.".to_owned(),
-                (None, Mode::Sensors) => "`ryujin run` puts this page up, not this window.".into(),
-                (None, _) if self.file.is_some() => {
-                    "Every slot is in use: pick one to replace.".into()
-                }
-                (None, _) => "This is what the panel shows.".to_owned(),
-            };
-            ui.label(RichText::new(summary).color(DIM));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if self.file.is_some() {
-                    "Store and show"
+        let current = format!("On panel: {}", screen_name(self.status.as_ref()?.screen));
+        let (title, detail) = match &pending {
+            Some(Action::Store {
+                file,
+                slot,
+                replace,
+                ..
+            }) => {
+                let name = slot_name(file.media, *slot);
+                if *replace {
+                    (
+                        format!("Replace {name}"),
+                        "Confirm before replacing the file.".into(),
+                    )
                 } else {
-                    "Apply"
-                };
-                apply = ui
-                    .add_enabled_ui(pending.is_some(), |ui| theme::primary(ui, label))
-                    .inner
-                    .on_hover_text("Ctrl+Enter")
-                    .clicked();
-                let dirty = self.file.is_some() || self.pick.is_some() || self.mode.is_some();
-                revert = ui
-                    .add_enabled_ui(dirty, |ui| theme::secondary(ui, "Revert"))
-                    .inner
-                    .on_hover_text("Esc")
-                    .clicked();
-                if matches!(pending, Some(Action::Store { .. })) {
-                    store_only = theme::secondary(ui, "Store only")
-                        .on_hover_text("Keeps the panel as it is")
-                        .clicked();
+                    (format!("Store in {name}"), current)
                 }
-            });
+            }
+            Some(Action::Show(media, slot, true)) => (
+                format!("Show {} anyway", slot_name(*media, *slot)),
+                "The upload may be incomplete.".into(),
+            ),
+            Some(_) => (format!("Show {}", pick_name(self.pick?)), current),
+            None if self.file.is_some() => {
+                ("No free slots".into(), "Pick a slot to replace.".into())
+            }
+            None if mode == Mode::Sensors => ("Managed by ryujin run".into(), current),
+            None => ("No pending changes".into(), current),
+        };
+        let upload = matches!(pending, Some(Action::Store { .. }));
+        let stacked = upload && ui.available_width() < 640.0;
+        let mut bar = theme::card();
+        if pending.is_some() {
+            bar = bar.fill(RISE).stroke(Stroke::new(1.0, SIGNAL));
+        }
+        let title = RichText::new(title).font(theme::bold(15.0));
+        theme::footer(ui, bar, title, &detail, stacked, |ui| {
+            let label = if self.file.is_some() {
+                "Store and show"
+            } else {
+                "Apply"
+            };
+            apply = ui
+                .add_enabled_ui(pending.is_some(), |ui| theme::primary(ui, label))
+                .inner
+                .on_hover_text("Ctrl+Enter")
+                .clicked();
+            if upload {
+                store_only = theme::secondary(ui, "Store only")
+                    .on_hover_text("Keep the current screen")
+                    .clicked();
+            }
+            let dirty = self.file.is_some() || self.pick.is_some() || self.mode.is_some();
+            revert = ui
+                .add_enabled_ui(dirty, |ui| theme::secondary(ui, "Revert"))
+                .inner
+                .on_hover_text("Esc")
+                .clicked();
         });
         if revert {
             self.revert();
@@ -734,14 +748,6 @@ impl App {
             }
             action = Some(pending);
             self.applying = true;
-        }
-        if self.daemon {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("ryujin run is on and takes the panel back when the machine is hot.")
-                    .color(DIM)
-                    .small(),
-            );
         }
         if let Some(key) = adopt
             && let Some(path) = pick_file()
@@ -772,9 +778,15 @@ impl App {
             if self.file.is_none() {
                 theme::segmented(
                     ui,
+                    216.0,
                     &mut self.library,
                     &[(Media::Gif, "GIFs"), (Media::Jpg, "Pictures")],
                 );
+            } else {
+                ui.heading(match self.library {
+                    Media::Gif => "Choose a GIF slot",
+                    Media::Jpg => "Choose a picture slot",
+                });
             }
             if before != self.library {
                 self.selected = None;
@@ -791,123 +803,135 @@ impl App {
                 }
             });
         });
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(format!(
-                "GIF, PNG, JPEG, WebP or BMP, cropped to 320 × 240 · {:.1} MB free",
-                status.storage.free_kb as f32 / 1024.0
-            ))
-            .color(DIM)
-            .small(),
-        );
-        ui.add_space(12.0);
+        ui.weak("GIF, PNG, JPEG, WebP or BMP, cropped to 320 × 240.");
         let media = self.library;
         let marked = match (&self.file, self.pick) {
             (Some(file), _) => destination(&status.storage, file.media, self.target).map(|d| d.0),
             (None, Some(Pick::Stored(m, slot))) if m == media => Some(slot),
             _ => self.selected,
         };
+        // Four rows of 4:3 thumbnails. Leave room for the details and the selection glow.
+        let available = ui.available_width() - 4.0;
+        let details = (available * 0.3).max(156.0);
+        let width = ((available - details - 16.0 - 3.0 * SLOT_GAP) / 4.0)
+            .min((ui.available_height() - 8.0 - 3.0 * SLOT_GAP) / 3.0)
+            .clamp(68.0, 128.0)
+            .floor();
+        let spare = ui.available_height() - 3.0 * (width + SLOT_GAP);
+        ui.add_space((spare * 0.25).clamp(8.0, 32.0));
         let grid = ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
+            ui.add_space(4.0);
             let picked = slot_grid(
                 ui,
-                vec2(96.0, 72.0),
+                vec2(width, width * 0.75),
                 |slot| SlotLook::of(status, media, slot, &self.gallery),
                 marked,
             );
+            ui.add_space(8.0);
+            let card = theme::card().inner_margin(12);
             ui.vertical(|ui| {
-                ui.set_width(ui.available_width().min(260.0));
-                if let Some(file) = &self.file {
-                    let name = file.path.file_name().map_or_else(
-                        || file.path.display().to_string(),
-                        |n| n.to_string_lossy().into_owned(),
-                    );
-                    ui.label(RichText::new(name).font(theme::bold(16.0)));
-                    ui.label(
-                        RichText::new(format!(
-                            "A {} of {} KB",
-                            if file.media == Media::Gif {
-                                "GIF"
-                            } else {
-                                "picture"
-                            },
-                            file.data.len().div_ceil(1024)
-                        ))
-                        .color(DIM),
-                    );
-                    ui.add_space(8.0);
-                    match destination(&status.storage, file.media, self.target) {
-                        None => {
-                            ui.label(
-                                RichText::new("Every slot is in use. Pick one to replace.")
-                                    .color(AMBER),
-                            );
+                card.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if let Some(file) = &self.file {
+                        let name = file.path.file_name().map_or_else(
+                            || file.path.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        let title = RichText::new(&name).font(theme::bold(15.0));
+                        ui.add(egui::Label::new(title).truncate())
+                            .on_hover_text(name);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} KB",
+                                if file.media == Media::Gif {
+                                    "GIF"
+                                } else {
+                                    "Picture"
+                                },
+                                file.data.len().div_ceil(1024)
+                            ))
+                            .color(DIM),
+                        );
+                        ui.add_space(8.0);
+                        match destination(&status.storage, file.media, self.target) {
+                            None => {
+                                ui.label(
+                                    RichText::new("Every slot is in use. Pick one to replace.")
+                                        .color(AMBER),
+                                );
+                            }
+                            Some((slot, true)) => {
+                                ui.label(
+                                    RichText::new(format!("Replaces {}", slot_name(media, slot)))
+                                        .color(AMBER),
+                                );
+                            }
+                            Some((slot, false)) => {
+                                ui.label(format!("Goes to {}", slot_name(media, slot)));
+                            }
                         }
-                        Some((slot, true)) => {
-                            ui.label(
-                                RichText::new(format!("Replaces {}", slot_name(media, slot)))
-                                    .color(AMBER),
-                            );
-                        }
-                        Some((slot, false)) => {
-                            ui.label(format!("Goes to {}", slot_name(media, slot)));
-                        }
+                        ui.label(
+                            RichText::new("Choose another slot to change the destination.")
+                                .color(DIM)
+                                .small(),
+                        );
+                        return;
                     }
+                    let Some(slot) = marked else {
+                        let count = status.storage.used(media).len();
+                        let title = format!("{count} of {SLOTS} slots used");
+                        ui.label(RichText::new(title).font(theme::bold(15.0)));
+                        ui.weak("Select a file to preview it or an empty slot to upload there.");
+                        return;
+                    };
+                    let look = SlotLook::of(status, media, slot, &self.gallery);
                     ui.label(
-                        RichText::new("Pick another slot in the grid to change it.")
+                        RichText::new(capitalized(&slot_name(media, slot))).font(theme::bold(15.0)),
+                    );
+                    ui.label(RichText::new(look.sentence()).color(DIM));
+                    ui.add_space(4.0);
+                    if !look.used {
+                        if ui
+                            .add_enabled_ui(!busy, |ui| theme::secondary(ui, "Upload here…"))
+                            .inner
+                            .clicked()
+                        {
+                            browse = Some(Some(slot));
+                        }
+                        return;
+                    }
+                    if look.file.is_none() {
+                        ui.label(
+                            RichText::new(
+                                "Choose the original to preview it here. Nothing is uploaded.",
+                            )
                             .color(DIM)
                             .small(),
-                    );
-                    return;
-                }
-                let Some(slot) = marked else {
-                    ui.label(RichText::new("Pick a file to preview it on the panel.").color(DIM));
-                    return;
-                };
-                let look = SlotLook::of(status, media, slot, &self.gallery);
-                ui.label(
-                    RichText::new(capitalized(&slot_name(media, slot))).font(theme::bold(16.0)),
-                );
-                ui.label(RichText::new(look.sentence()).color(DIM));
-                ui.add_space(10.0);
-                if !look.used {
-                    if ui
-                        .add_enabled_ui(!busy, |ui| theme::secondary(ui, "Upload here…"))
-                        .inner
-                        .clicked()
-                    {
-                        browse = Some(Some(slot));
-                    }
-                    return;
-                }
-                if look.file.is_none() {
-                    ui.label(
-                        RichText::new("No picture of it here: the cooler cannot send files back.")
-                            .color(DIM)
-                            .small(),
-                    );
-                    if ui
-                        .add_enabled_ui(!busy, |ui| theme::secondary(ui, "Pick its original…"))
-                        .inner
-                        .on_hover_text(
-                            "Choose the file that was stored here, to see it in this window. \
+                        );
+                        if ui
+                            .add_enabled_ui(!busy, |ui| theme::secondary(ui, "Find original…"))
+                            .inner
+                            .on_hover_text(
+                                "Choose the file that was stored here, to see it in this window. \
                              Nothing is sent to the cooler.",
-                        )
-                        .clicked()
-                    {
-                        adopt = Some((media, slot));
+                            )
+                            .clicked()
+                        {
+                            adopt = Some((media, slot));
+                        }
                     }
-                    ui.add_space(6.0);
-                }
-                let delete = ui.add_enabled_ui(!look.on_screen && !busy, |ui| {
-                    theme::secondary(ui, "Delete…")
-                });
-                delete
-                    .response
-                    .on_disabled_hover_text("It is on the panel. Show something else first.");
-                if delete.inner.clicked() {
-                    action = Some(Action::Delete(media, slot));
-                }
+                    let delete = ui.add_enabled_ui(!look.on_screen && !busy, |ui| {
+                        theme::danger(ui, "Delete…")
+                    });
+                    if look.on_screen {
+                        delete
+                            .response
+                            .on_disabled_hover_text("Show something else first.");
+                    }
+                    if delete.inner.clicked() {
+                        action = Some(Action::Delete(media, slot));
+                    }
+                })
             });
             picked
         });
@@ -926,16 +950,10 @@ impl App {
     }
 
     fn settings_view(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("Sensor page")
-                .font(theme::bold(20.0))
-                .color(TEXT),
-        );
-        ui.add_space(12.0);
         match &mut self.settings {
             Ok(settings) => settings.ui(ui),
             Err(e) => {
-                ui.colored_label(HEAT, format!("{e:#}"));
+                ui.colored_label(AMBER, format!("{e:#}"));
             }
         }
     }
@@ -950,7 +968,7 @@ impl App {
                     ui.add(
                         egui::ProgressBar::new(percent as f32 / 100.0)
                             .desired_width(240.0)
-                            .fill(ACCENT)
+                            .fill(RED)
                             .show_percentage(),
                     );
                     if job.progress.cancel.load(Ordering::Relaxed)
@@ -962,7 +980,18 @@ impl App {
                     }
                 }
             } else if let Some(Notice::Failed(text)) = &self.notice {
-                ui.label(RichText::new(text).color(HEAT));
+                ui.label(RichText::new(text).color(AMBER));
+            } else {
+                let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                let (color, text) = if self.daemon {
+                    (ACCENT, "ryujin run is active")
+                } else {
+                    (DIM, "ryujin run is off")
+                };
+                ui.painter().circle_filled(rect.center(), 4.0, color);
+                ui.weak(text).on_hover_text(
+                    "ryujin run updates the sensor page and can take the panel back after you change it here.",
+                );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let idle = self.job.is_none() && !self.dragging;
@@ -1046,7 +1075,7 @@ impl App {
                 Frame::NONE
                     .fill(RISE)
                     .stroke(Stroke::new(1.0, LINE))
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(18, 10))
                     .show(ui, |ui| {
                         ui.label(RichText::new(text.as_str()).color(TEXT));
@@ -1066,7 +1095,7 @@ impl App {
         ));
         painter.rect(
             rect,
-            CornerRadius::same(14),
+            CornerRadius::same(4),
             INK.gamma_multiply(0.88),
             Stroke::new(2.0, ACCENT),
             StrokeKind::Inside,
@@ -1075,14 +1104,14 @@ impl App {
             rect.center() - vec2(0.0, 12.0),
             Align2::CENTER_CENTER,
             "Drop to preview it on the panel",
-            theme::bold(22.0),
+            theme::bold(24.0),
             TEXT,
         );
         painter.text(
             rect.center() + vec2(0.0, 18.0),
             Align2::CENTER_CENTER,
             "Nothing is stored until you apply.",
-            theme::body(14.0),
+            theme::body(15.0),
             DIM,
         );
     }
@@ -1136,27 +1165,29 @@ fn pick_name(pick: Pick) -> String {
 /// A choice drawn as a small panel, with its name below.
 fn option_tile(
     ui: &mut Ui,
+    width: f32,
     label: &str,
     selected: bool,
     draw: impl FnOnce(&egui::Painter, Rect),
 ) -> egui::Response {
-    let screen = vec2(160.0, 120.0);
-    let (rect, response) = ui.allocate_exact_size(screen + vec2(0.0, 28.0), Sense::click());
+    let screen = vec2(width, width * 0.75);
+    let (rect, response) = ui.allocate_exact_size(screen + vec2(0.0, 32.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
     let tile = Rect::from_min_size(rect.min, screen);
-    let radius = CornerRadius::same(8);
     let painter = ui.painter();
-    painter.rect_filled(tile, radius, Color32::BLACK);
+    painter.add(theme::plate(tile, Color32::BLACK, Stroke::new(1.0, EDGE)));
     draw(&painter.with_clip_rect(tile), tile);
-    mark(ui, tile, radius, selected, response.hovered());
-    theme::focus_ring(ui, tile, radius, &response);
+    mark(ui, tile, selected, response.hovered());
     ui.painter().text(
-        pos2(tile.center().x, tile.bottom() + 16.0),
+        pos2(tile.center().x, tile.bottom() + 20.0),
         Align2::CENTER_CENTER,
         label,
         if selected {
-            theme::bold(14.0)
+            theme::bold(15.0)
         } else {
-            theme::body(14.0)
+            theme::body(15.0)
         },
         if selected { TEXT } else { DIM },
     );
@@ -1164,32 +1195,31 @@ fn option_tile(
 }
 
 /// Selection by more than colour: an accent outline and a check badge.
-fn mark(ui: &Ui, rect: Rect, radius: CornerRadius, selected: bool, hovered: bool) {
+fn mark(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
     let painter = ui.painter();
     if selected {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            radius,
-            Stroke::new(2.0, ACCENT),
-            StrokeKind::Outside,
-        );
-        let c = rect.right_top() + vec2(-12.0, 12.0);
-        painter.circle_filled(c, 9.0, ACCENT);
+        theme::glow(painter, rect);
+        painter.add(theme::plate(
+            rect,
+            Color32::TRANSPARENT,
+            Stroke::new(2.0, SIGNAL),
+        ));
+        let c = rect.right_top() + vec2(-16.0, 16.0);
+        painter.circle_filled(c, 9.0, RED);
         painter.line_segment(
             [c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.0)],
-            Stroke::new(2.0, INK),
+            Stroke::new(2.0, Color32::WHITE),
         );
         painter.line_segment(
             [c + vec2(-1.0, 3.0), c + vec2(4.5, -3.5)],
-            Stroke::new(2.0, INK),
+            Stroke::new(2.0, Color32::WHITE),
         );
     } else if hovered {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            radius,
+        painter.add(theme::plate(
+            rect,
+            Color32::TRANSPARENT,
             Stroke::new(1.0, DIM),
-            StrokeKind::Outside,
-        );
+        ));
     }
 }
 
@@ -1237,50 +1267,61 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.toast(ui.ctx());
+        let compact = ui.available_width() < 1160.0;
         egui::Panel::bottom("status")
-            .exact_size(44.0)
+            .exact_size(52.0)
             .frame(
                 Frame::NONE
                     .fill(PANEL)
-                    .inner_margin(Margin::symmetric(20, 6))
+                    .inner_margin(Margin::symmetric(16, 8))
                     .stroke(Stroke::new(1.0, LINE)),
             )
             .show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("sections")
-            .exact_size(232.0)
+            .exact_size(if compact { 176.0 } else { 208.0 })
             .resizable(false)
             .frame(
                 Frame::NONE
                     .fill(PANEL)
-                    .inner_margin(Margin::symmetric(18, 22)),
+                    .inner_margin(Margin::symmetric(16, 24)),
             )
             .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
             .frame(
                 Frame::NONE
                     .fill(INK)
-                    .inner_margin(Margin::symmetric(32, 28)),
+                    .inner_margin(if compact { 16 } else { 24 }),
             )
             .show(ui, |ui| {
+                // Keep the controls together, even when a tiling compositor fills a large display.
+                let available = ui.available_rect_before_wrap();
+                let size = available.size().min(vec2(1184.0, 704.0));
+                let bounds = Rect::from_center_size(available.center(), size);
                 let action = ui
-                    .horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 40.0;
-                        let left = ui
-                            .vertical(|ui| {
-                                ui.set_width(mirror::size().x);
-                                self.panel_column(ui)
-                            })
-                            .inner;
-                        let right = ui
-                            .vertical(|ui| {
-                                // Long lines and far-apart controls are hard to follow.
-                                ui.set_max_width(640.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt(self.section as u8)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| match self.section {
+                    .scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+                        ui.horizontal_top(|ui| {
+                            let left = ui.vertical(|ui| self.panel_column(ui)).inner;
+                            ui.add_space(if size.x > 1000.0 { 24.0 } else { 16.0 });
+                            let right = ui
+                                .vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    let title = match self.section {
+                                        Section::Display => "DISPLAY",
+                                        Section::Settings => "SENSOR PAGE",
+                                    };
+                                    theme::page_title(ui, title);
+                                    ui.add_space(8.0);
+                                    match self.section {
                                         Section::Settings => {
                                             self.settings_view(ui);
+                                            None
+                                        }
+                                        Section::Display if self.status.is_none() => {
+                                            if let Some(error) = &self.offline {
+                                                offline(ui, error);
+                                            } else {
+                                                ui.weak("Reading the cooler…");
+                                            }
                                             None
                                         }
                                         Section::Display => {
@@ -1289,11 +1330,12 @@ impl eframe::App for App {
                                             })
                                             .inner
                                         }
-                                    })
-                                    .inner
-                            })
-                            .inner;
-                        left.or(right)
+                                    }
+                                })
+                                .inner;
+                            left.or(right)
+                        })
+                        .inner
                     })
                     .inner;
                 if let Some(action) = action {
@@ -1328,24 +1370,24 @@ impl eframe::App for App {
                 self.start(action);
             }
         }
+        theme::focus_ring(ui.ctx());
     }
 }
 
 // --- pieces ----------------------------------------------------------------------
 
-fn nav_item(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+fn nav_item(ui: &mut Ui, label: &str, selected: bool, key: usize) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, CornerRadius::same(7), RISE);
-        let bar = Rect::from_min_size(rect.min + vec2(0.0, 9.0), vec2(3.0, 20.0));
-        painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
+        painter.add(theme::plate(rect, theme::SELECTED, Stroke::NONE));
+        let bar = Rect::from_min_size(rect.min + vec2(0.0, 12.0), vec2(3.0, 20.0));
+        painter.rect_filled(bar, 0, SIGNAL);
     } else if response.hovered() {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(7),
-            Color32::from_rgb(0x18, 0x1F, 0x29),
-        );
+        painter.add(theme::plate(rect, RISE, Stroke::NONE));
     }
     let font = if selected {
         theme::bold(15.0)
@@ -1354,14 +1396,25 @@ fn nav_item(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
     };
     let color = if selected { TEXT } else { DIM };
     painter.text(
-        rect.left_center() + vec2(16.0, 0.0),
+        rect.left_center() + vec2(12.0, 0.0),
         Align2::LEFT_CENTER,
         label,
         font,
         color,
     );
-    theme::focus_ring(ui, rect, CornerRadius::same(7), &response);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let shortcut = format!("Ctrl+{key}");
+    if rect.width() >= 172.0 {
+        painter.text(
+            rect.right_center() - vec2(12.0, 0.0),
+            Align2::RIGHT_CENTER,
+            &shortcut,
+            theme::body(13.0),
+            DIM,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(shortcut)
 }
 
 fn storage_meter(ui: &mut Ui, storage: &Storage) {
@@ -1369,7 +1422,7 @@ fn storage_meter(ui: &mut Ui, storage: &Storage) {
     let used = total - storage.free_kb as f32;
     ui.label(
         RichText::new(format!(
-            "{} GIFs and {} pictures",
+            "GIFs: {} · Pictures: {}",
             storage.used(Media::Gif).len(),
             storage.used(Media::Jpg).len()
         ))
@@ -1377,63 +1430,64 @@ fn storage_meter(ui: &mut Ui, storage: &Storage) {
         .small(),
     );
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(3), RISE);
+    ui.painter().rect_filled(rect, 0, LINE);
     let fill = Rect::from_min_size(rect.min, vec2(rect.width() * used / total, rect.height()));
-    ui.painter().rect_filled(fill, CornerRadius::same(3), DIM);
+    ui.painter().rect_filled(fill, 0, FAINT);
     ui.label(
         RichText::new(format!(
-            "{:.1} MB free of {:.1} MB",
+            "{:.1} of {:.1} MB free",
             storage.free_kb as f32 / 1024.0,
             total / 1024.0
         ))
         .color(TEXT)
         .small(),
     );
+    ui.label(RichText::new("Storage").font(theme::bold(15.0)));
 }
 
 /// The coolant between 20 and 60 °C, with the limit that turns `ryujin run` to the sensors.
 fn gauge(ui: &mut Ui, water: f64, limit: f64) {
     let (lo, hi) = (20.0, 60.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     let painter = ui.painter();
-    let bar = Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
+    let bar = Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(rect.width(), 8.0));
     let x = |v: f64| bar.left() + bar.width() * (((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32);
-    painter.rect_filled(bar, CornerRadius::same(3), RISE);
+    painter.rect_filled(bar, 0, EDGE);
     let filled = Rect::from_min_max(bar.min, pos2(x(water), bar.max.y));
-    painter.rect_filled(
-        filled,
-        CornerRadius::same(3),
-        heat_color(water, limit, ACCENT),
-    );
+    painter.rect_filled(filled, 0, heat_color(water, limit));
     let at = x(limit);
     painter.line_segment(
         [pos2(at, bar.top() - 4.0), pos2(at, bar.bottom() + 4.0)],
         Stroke::new(2.0, if water >= limit { HEAT } else { DIM }),
     );
-    painter.text(
-        pos2(at, bar.bottom() + 6.0),
-        Align2::CENTER_TOP,
-        format!("{limit:.0} °C, sensors take over"),
-        theme::body(11.5),
-        DIM,
-    );
+    for (position, align, label) in [
+        (rect.left_bottom(), Align2::LEFT_BOTTOM, format!("{lo}°C")),
+        (
+            rect.center_bottom(),
+            Align2::CENTER_BOTTOM,
+            format!("Limit: {limit}°C"),
+        ),
+        (rect.right_bottom(), Align2::RIGHT_BOTTOM, format!("{hi}°C")),
+    ] {
+        painter.text(position, align, label, theme::body(15.0), DIM);
+    }
 }
 
-/// Cool, close to the limit, or over it: a blend of cyan and red would pass through grey.
-fn heat_color(water: f64, limit: f64, cool: Color32) -> Color32 {
+/// Reserve the red accent for controls, not temperature.
+fn heat_color(water: f64, limit: f64) -> Color32 {
     if water >= limit {
         HEAT
     } else if water >= limit - 5.0 {
         AMBER
     } else {
-        cool
+        TEXT
     }
 }
 
 fn offline(ui: &mut Ui, error: &str) {
     ui.label(
         RichText::new("The cooler is not answering")
-            .font(theme::bold(20.0))
+            .font(theme::bold(18.0))
             .color(AMBER),
     );
     ui.add_space(4.0);
@@ -1471,12 +1525,14 @@ impl<'a> SlotLook<'a> {
             (true, true, _) => {
                 "Its upload did not finish, so the file may be damaged. Show it to check it, or delete it."
             }
-            (true, false, _) => "Holds a file.",
+            (true, false, _) => "Stored on the cooler.",
             (false, true, _) => "Empty. An upload here did not finish.",
             (false, false, _) => "Empty.",
         }
     }
 }
+
+const SLOT_GAP: f32 = 8.0;
 
 /// Sixteen slots, four by four. Returns the slot clicked.
 fn slot_grid<'a>(
@@ -1485,80 +1541,90 @@ fn slot_grid<'a>(
     look: impl Fn(u8) -> SlotLook<'a>,
     selected: Option<u8>,
 ) -> Option<u8> {
-    let gap = if tile.x > 60.0 { 10.0 } else { 6.0 };
     let (area, _) = ui.allocate_exact_size(
-        vec2(4.0 * tile.x + 3.0 * gap, 4.0 * tile.y + 3.0 * gap),
+        tile * 4.0 + egui::Vec2::splat(3.0 * SLOT_GAP),
         Sense::hover(),
     );
     let mut picked = None;
     for slot in 0..SLOTS {
         let (row, col) = (f32::from(slot / 4), f32::from(slot % 4));
         let rect = Rect::from_min_size(
-            area.min + vec2(col * (tile.x + gap), row * (tile.y + gap)),
+            area.min + vec2(col * (tile.x + SLOT_GAP), row * (tile.y + SLOT_GAP)),
             tile,
         );
         let l = look(slot);
+        let label = format!("Slot {slot}. {}", l.sentence());
         let response = ui
             .interact(rect, ui.scope_id().with(("slot", slot)), Sense::click())
-            .on_hover_text(format!("Slot {slot}. {}", l.sentence()));
+            .on_hover_text(&label);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                ui.is_enabled(),
+                selected == Some(slot),
+                &label,
+            )
+        });
         let painter = ui.painter();
-        let radius = CornerRadius::same(if tile.x > 60.0 { 6 } else { 4 });
-        painter.rect_filled(rect, radius, if l.used { RISE } else { INK });
         if let Some(texture) = l.file {
-            egui::Image::new(texture)
-                .corner_radius(radius)
-                .paint_at(ui, rect.shrink(1.0));
+            // Sample the thumbnail only inside the same chamfer as its outline.
+            let mut mesh = egui::Mesh::with_texture(texture.id());
+            for pos in theme::corners(rect) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos,
+                    uv: ((pos - rect.min) / rect.size()).to_pos2(),
+                    color: Color32::WHITE,
+                });
+            }
+            for i in 2..mesh.vertices.len() as u32 {
+                mesh.add_triangle(0, i - 1, i);
+            }
+            painter.add(mesh);
+        } else {
+            painter.add(theme::plate(
+                rect,
+                if l.used { RISE } else { INK },
+                Stroke::NONE,
+            ));
         }
-        let painter = ui.painter();
         let pictured = l.file.is_some();
         let edge = if l.pending {
             Stroke::new(2.0, AMBER)
         } else if l.used {
-            Stroke::new(1.0, Color32::from_rgb(0x3A, 0x47, 0x57))
+            Stroke::new(1.0, EDGE)
         } else {
-            Stroke::new(1.0, Color32::from_rgb(0x1E, 0x26, 0x31))
+            Stroke::new(1.0, LINE)
         };
-        painter.rect_stroke(rect, radius, edge, StrokeKind::Inside);
-        mark(ui, rect, radius, selected == Some(slot), response.hovered());
-        theme::focus_ring(ui, rect, radius, &response);
-        let big = tile.x > 60.0;
-        let number_color = if l.used { TEXT } else { FAINT };
-        if big {
-            tag(
-                painter,
-                rect.left_top() + vec2(9.0, 7.0),
-                Align2::LEFT_TOP,
-                slot.to_string(),
-                theme::bold(15.0),
-                number_color,
-                pictured,
-            );
-            let note = if l.on_screen {
-                Some(("On screen", ACCENT))
-            } else if l.pending {
-                Some(("Unfinished", AMBER))
-            } else {
-                None
-            };
-            if let Some((text, color)) = note {
-                tag(
-                    painter,
-                    rect.left_bottom() + vec2(9.0, -7.0),
-                    Align2::LEFT_BOTTOM,
-                    text.to_owned(),
-                    theme::body(12.0),
-                    color,
-                    pictured,
-                );
-            }
+        painter.add(theme::plate(rect, Color32::TRANSPARENT, edge));
+        mark(ui, rect, selected == Some(slot), response.hovered());
+        tag(
+            painter,
+            rect.left_top() + vec2(8.0, 4.0),
+            Align2::LEFT_TOP,
+            slot.to_string(),
+            theme::bold(15.0),
+            if l.used { TEXT } else { DIM },
+            pictured,
+        );
+        let note = if l.pending {
+            Some(("Partial", AMBER))
+        } else if l.on_screen {
+            Some(("On panel", ACCENT))
+        } else if !l.used {
+            Some(("Empty", DIM))
+        } else if !pictured {
+            Some(("Stored", TEXT))
         } else {
+            None
+        };
+        if let Some((text, color)) = note {
             tag(
                 painter,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                slot.to_string(),
+                rect.left_bottom() + vec2(8.0, -6.0),
+                Align2::LEFT_BOTTOM,
+                text.to_owned(),
                 theme::body(13.0),
-                number_color,
+                color,
                 pictured,
             );
         }
@@ -1587,8 +1653,8 @@ fn tag(
     if pictured {
         painter.rect_filled(
             rect.expand2(vec2(5.0, 2.0)),
-            CornerRadius::same(4),
-            INK.gamma_multiply(0.85),
+            CornerRadius::same(2),
+            Color32::from_black_alpha(232),
         );
     }
     painter.galley(rect.min, galley, color);
