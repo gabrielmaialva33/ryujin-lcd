@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ryujin LCD
+Comment=Manage the ASUS ROG Ryujin III display and sensor page
+Exec=ryujin-app
+Icon=ryujin-app
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=ASUS;ROG;cooler;LCD;
+StartupWMClass=ryujin-app

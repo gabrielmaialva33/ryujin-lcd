@@ -1,0 +1,2 @@
+# Access to the Ryujin III LCD for whoever is logged in at the machine.
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1aa2|1ada|1ade", TAG+="uaccess"

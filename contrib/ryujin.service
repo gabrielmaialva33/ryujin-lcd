@@ -1,0 +1,11 @@
+[Unit]
+Description=ROG Ryujin III LCD
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/ryujin run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
