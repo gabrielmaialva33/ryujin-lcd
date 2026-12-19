@@ -1,63 +1,73 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="ryujin-lcd: the Ryujin III LCD, driven from Linux, without Armoury Crate. A drawing of the 320x240 panel showing the sensor page: CPU 62 °C, Water 33 °C, Pump 2400 RPM.">
-  <!-- Drawn by hand for the README. The panel on the right is an illustration of the sensor page
-       (white text on black, three lines), not a photo. -->
+  <!-- Drawn by hand for the README, in the app's palette (app/src/theme.rs): neutral blacks, red signal,
+       chamfered corners. The panel on the right is an illustration of the sensor page (white text on
+       black, three lines), not a photo. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0E1217"/>
-      <stop offset="1" stop-color="#171C24"/>
+      <stop offset="0" stop-color="#0A0A0B"/>
+      <stop offset="1" stop-color="#141416"/>
     </linearGradient>
-    <linearGradient id="coolant" x1="0" y1="1" x2="1" y2="0">
-      <stop offset="0" stop-color="#2563EB"/>
-      <stop offset="0.55" stop-color="#22D3EE"/>
-      <stop offset="1" stop-color="#A5F3FC"/>
+    <linearGradient id="signal" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#D3121E"/>
+      <stop offset="0.55" stop-color="#F51928"/>
+      <stop offset="1" stop-color="#FF4D57"/>
     </linearGradient>
-    <linearGradient id="heat" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#22D3EE"/>
-      <stop offset="0.7" stop-color="#22D3EE"/>
-      <stop offset="1" stop-color="#F87171"/>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F51928"/>
+      <stop offset="1" stop-color="#F51928" stop-opacity="0"/>
     </linearGradient>
     <radialGradient id="glow">
-      <stop offset="0.35" stop-color="#22D3EE" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
+      <stop offset="0.35" stop-color="#F51928" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#F51928" stop-opacity="0"/>
     </radialGradient>
+    <pattern id="hatch" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+      <rect width="4" height="12" fill="#2C2C31"/>
+    </pattern>
     <clipPath id="icon-frame"><rect width="176" height="176" rx="40"/></clipPath>
   </defs>
 
-  <rect x="1" y="1" width="1278" height="358" rx="23" fill="url(#bg)" stroke="#262C36" stroke-width="2"/>
+  <!-- Card with 45° cuts on two corners, like the app's chamfered controls. -->
+  <path d="M29 1 H1279 V331 L1251 359 H1 V29 Z" fill="url(#bg)" stroke="#2C2C31" stroke-width="2"/>
+  <path d="M1 29 L29 1" stroke="#F51928" stroke-width="2"/>
+  <path d="M1251 359 L1279 331" stroke="#F51928" stroke-width="2"/>
+  <rect x="1000" y="18" width="240" height="20" fill="url(#hatch)" opacity="0.9"/>
 
-  <!-- The icon: the pump cap's coolant ring around a small screen. -->
+  <!-- The icon (contrib/ryujin-app.svg): the pump cap's ring around a small screen. -->
   <g transform="translate(72 92)">
     <g clip-path="url(#icon-frame)">
-      <rect width="176" height="176" fill="#11161D"/>
-      <circle cx="88" cy="88" r="62" fill="none" stroke="#1E252F" stroke-width="18"/>
-      <circle cx="88" cy="88" r="62" fill="none" stroke="url(#coolant)" stroke-width="12" stroke-linecap="round" stroke-dasharray="300 90" transform="rotate(-60 88 88)"/>
-      <rect x="52" y="61" width="72" height="54" rx="7" fill="#05070A" stroke="#2A313C" stroke-width="2"/>
-      <rect x="60" y="72" width="22" height="5" rx="2.5" fill="#D6DBE2"/><rect x="96" y="72" width="20" height="5" rx="2.5" fill="#FFFFFF"/>
-      <rect x="60" y="85" width="18" height="5" rx="2.5" fill="#D6DBE2"/><rect x="100" y="85" width="16" height="5" rx="2.5" fill="#FFFFFF"/>
-      <rect x="60" y="98" width="24" height="5" rx="2.5" fill="#D6DBE2"/><rect x="92" y="98" width="24" height="5" rx="2.5" fill="#FFFFFF"/>
+      <rect width="176" height="176" fill="#121214"/>
+      <circle cx="88" cy="88" r="58" fill="none" stroke="#242428" stroke-width="17"/>
+      <circle cx="88" cy="88" r="58" fill="none" stroke="url(#signal)" stroke-width="12" stroke-linecap="round" stroke-dasharray="280 85" transform="rotate(-60 88 88)"/>
+      <rect x="54" y="63" width="68" height="50" rx="7" fill="#0A0A0B" stroke="#2C2C31" stroke-width="2"/>
+      <rect x="62" y="73" width="21" height="5" rx="2.5" fill="#B3B3B3"/><rect x="95" y="73" width="19" height="5" rx="2.5" fill="#F2F2F2"/>
+      <rect x="62" y="85" width="17" height="5" rx="2.5" fill="#B3B3B3"/><rect x="99" y="85" width="15" height="5" rx="2.5" fill="#F2F2F2"/>
+      <rect x="62" y="97" width="23" height="5" rx="2.5" fill="#B3B3B3"/><rect x="91" y="97" width="23" height="5" rx="2.5" fill="#F2F2F2"/>
     </g>
-    <rect x="1.5" y="1.5" width="173" height="173" rx="38.5" fill="none" stroke="#262C36" stroke-width="3"/>
+    <rect x="1.5" y="1.5" width="173" height="173" rx="38.5" fill="none" stroke="#2C2C31" stroke-width="3"/>
   </g>
 
-  <text x="290" y="172" font-family="'Segoe UI', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="92" font-weight="700" fill="#5FD4F4" letter-spacing="-1">ryujin-lcd</text>
-  <text x="294" y="220" font-family="'Segoe UI', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="27" fill="#D6DBE2">The Ryujin III LCD, driven from Linux</text>
-  <text x="294" y="260" font-family="'Segoe UI', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#8E97A4">No Armoury Crate · one Rust binary · GIFs, clock, sensors</text>
+  <!-- Title, with the red slash the app puts before its page headings. -->
+  <path d="M298 160 L314 92 H326 L310 160 Z" fill="#F51928"/>
+  <text x="340" y="160" font-family="'Segoe UI', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="86" font-weight="700" fill="#F2F2F2" letter-spacing="-1">ryujin-lcd</text>
+  <rect x="298" y="186" width="420" height="2" fill="url(#rule)"/>
+  <text x="298" y="226" font-family="'Segoe UI', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="27" fill="#F2F2F2">The Ryujin III LCD, driven from Linux</text>
+  <text x="298" y="264" font-family="'Segoe UI', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#B3B3B3">No Armoury Crate · CLI and app · GIFs, clock, sensors</text>
 
-  <!-- The panel: 320x240, the sensor page as the firmware draws it. -->
-  <ellipse cx="1052" cy="180" rx="230" ry="170" fill="url(#glow)"/>
-  <g transform="translate(884 52)">
-    <rect width="336" height="256" rx="22" fill="#1A2029" stroke="#2A313C" stroke-width="2"/>
-    <rect x="8" y="8" width="320" height="240" rx="12" fill="#050608"/>
+  <!-- The panel: 320x240, the sensor page as the firmware draws it, in a chamfered frame. -->
+  <ellipse cx="1052" cy="184" rx="230" ry="170" fill="url(#glow)"/>
+  <g transform="translate(884 56)">
+    <path d="M18 0 H336 V238 L318 256 H0 V18 Z" fill="#1A1A1D" stroke="#2C2C31" stroke-width="2"/>
+    <rect x="8" y="8" width="320" height="240" fill="#000000"/>
     <g font-family="'Segoe UI', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">
-      <text x="30" y="76" font-size="26" fill="#E6EAF0">CPU</text>
+      <text x="30" y="76" font-size="26" fill="#E6E6E6">CPU</text>
       <text x="306" y="78" font-size="34" font-weight="700" fill="#FFFFFF" text-anchor="end">62 °C</text>
-      <rect x="30" y="98" width="276" height="1.5" fill="#1C222B"/>
-      <text x="30" y="148" font-size="26" fill="#E6EAF0">Water</text>
+      <rect x="30" y="98" width="276" height="1.5" fill="#1F1F22"/>
+      <text x="30" y="148" font-size="26" fill="#E6E6E6">Water</text>
       <text x="306" y="150" font-size="34" font-weight="700" fill="#FFFFFF" text-anchor="end">33 °C</text>
-      <rect x="30" y="170" width="276" height="1.5" fill="#1C222B"/>
-      <text x="30" y="220" font-size="26" fill="#E6EAF0">Pump</text>
+      <rect x="30" y="170" width="276" height="1.5" fill="#1F1F22"/>
+      <text x="30" y="220" font-size="26" fill="#E6E6E6">Pump</text>
       <text x="306" y="222" font-size="34" font-weight="700" fill="#FFFFFF" text-anchor="end">2400 RPM</text>
     </g>
-    <rect x="96" y="262" width="144" height="4" rx="2" fill="url(#heat)" opacity="0.8"/>
+    <rect x="96" y="266" width="144" height="3" fill="#F51928"/>
   </g>
 </svg>
