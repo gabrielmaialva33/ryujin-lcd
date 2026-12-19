@@ -3,13 +3,13 @@
 <img src="docs/images/ryujin-header.svg" width="100%" alt="ryujin-lcd: the Ryujin III LCD, driven from Linux, without Armoury Crate. A drawing of the 320x240 panel showing the sensor page: CPU 62 °C, Water 33 °C, Pump 2400 RPM.">
 
 <p>
-  <a href="#requirements"><img alt="Linux" src="https://img.shields.io/badge/platform-Linux-22D3EE?style=flat-square&labelColor=1C2026&logo=linux&logoColor=white"></a>
-  <a href="#for-maintainers"><img alt="Rust 1.91 or newer" src="https://img.shields.io/badge/rust-1.91%2B-F74C00?style=flat-square&labelColor=1C2026&logo=rust&logoColor=white"></a>
-  <a href="#requirements"><img alt="ROG Ryujin III 360, USB 0b05:1aa2" src="https://img.shields.io/badge/cooler-Ryujin_III_360-404959?style=flat-square&labelColor=1C2026"></a>
-  <a href="docs/protocol.md"><img alt="Firmware AURJ2-S750-0108" src="https://img.shields.io/badge/firmware-0108-404959?style=flat-square&labelColor=1C2026"></a>
-  <a href="#what-it-avoids-on-purpose"><img alt="No pump or fan control" src="https://img.shields.io/badge/pump_%26_fan-untouched-4ADE80?style=flat-square&labelColor=1C2026"></a>
-  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-8E97A4?style=flat-square&labelColor=1C2026"></a>
-  <a href="https://github.com/zaclanzon/ryujin-iii-lcd-linux"><img alt="Protocol decoded by ryujin-iii-lcd-linux" src="https://img.shields.io/badge/protocol-ryujin--iii--lcd--linux-5865F2?style=flat-square&labelColor=1C2026&logo=github&logoColor=white"></a>
+  <a href="#requirements"><img alt="Linux" src="https://img.shields.io/badge/platform-Linux-D3121E?style=flat-square&labelColor=121214&logo=linux&logoColor=white"></a>
+  <a href="#for-maintainers"><img alt="Rust 1.91 or newer" src="https://img.shields.io/badge/rust-1.91%2B-F74C00?style=flat-square&labelColor=121214&logo=rust&logoColor=white"></a>
+  <a href="#requirements"><img alt="ROG Ryujin III 360, USB 0b05:1aa2" src="https://img.shields.io/badge/cooler-Ryujin_III_360-2C2C31?style=flat-square&labelColor=121214"></a>
+  <a href="docs/protocol.md"><img alt="Firmware AURJ2-S750-0108" src="https://img.shields.io/badge/firmware-0108-2C2C31?style=flat-square&labelColor=121214"></a>
+  <a href="#what-it-avoids-on-purpose"><img alt="No pump or fan control" src="https://img.shields.io/badge/pump_%26_fan-untouched-4ADE80?style=flat-square&labelColor=121214"></a>
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-49494F?style=flat-square&labelColor=121214"></a>
+  <a href="https://github.com/zaclanzon/ryujin-iii-lcd-linux"><img alt="Protocol decoded by ryujin-iii-lcd-linux" src="https://img.shields.io/badge/protocol-ryujin--iii--lcd--linux-5865F2?style=flat-square&labelColor=121214&logo=github&logoColor=white"></a>
 </p>
 
 **CLI and optional [desktop app](#desktop-app), no Python** · 📡 **[Protocol](docs/protocol.md)** · ⚙️ **[Default configuration](contrib/config.toml)** ·
@@ -241,10 +241,10 @@ flowchart LR
   bulk --> fw
   cooler -.-> pending[("pending uploads<br/>~/.local/state/ryujin")]
 
-  classDef step fill:#2B323D,stroke:#404959,color:#D6DBE2
-  classDef edge fill:#121418,stroke:#22D3EE,color:#A5F3FC
-  classDef data fill:#404959,stroke:#8E97A4,color:#fff
-  classDef gate fill:#22D3EE,stroke:#0E7490,color:#0B1A1F
+  classDef step fill:#1A1A1D,stroke:#2C2C31,color:#F2F2F2
+  classDef edge fill:#121214,stroke:#F51928,color:#FF8A91
+  classDef data fill:#242428,stroke:#7A7A80,color:#F2F2F2
+  classDef gate fill:#D3121E,stroke:#8B0000,color:#fff
   class cooler,hid,bulk,sensors step
   class cmd,run edge
   class fw,pending data
