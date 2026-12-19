@@ -47,9 +47,9 @@ upload.
   `async-io`) that reads the coolant and the screen every ten seconds with `try_lock`, and starts
   or focuses the window; `contrib/ryujin-tray.service` starts it with the session. The icon is
   `contrib/ryujin-app.svg`; `app/assets/icon-*.png` are rasterized from it with `rsvg-convert`.
-  `theme.rs` holds
-  the palette and fonts: one accent (`ACCENT`) for the primary action, the selection and the key
-  reading; red only for heat and destructive actions; one suggested or destructive button per view. `worker.rs`
+  `theme.rs` holds the palette and fonts: neutral blacks, chamfered controls and red for selection,
+  focus and the single filled primary action. Destructive buttons are outlined, never filled red.
+  Coolant goes from white to amber near its limit and orange at or above it. `worker.rs`
   runs one operation at a time, prepares media before taking the device lock, and drops the
   device after each command. Cancel, signals and window close all use the upload callback.
   `settings.rs` validates the form or TOML with `Config::parse` before an atomic replacement.

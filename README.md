@@ -174,9 +174,10 @@ previews it on the drawing; **Apply** (Ctrl+Enter) puts it on the panel and **Re
 A file dropped on the window, or chosen with **Upload file…** (Ctrl+O), is converted and previewed
 first; it is stored only when you apply, in the first free slot or the one you pick. Brightness applies
 as soon as you let go of the slider. Closing the window during an upload cancels it and waits for the
-cleanup. **Sensor page** edits the CLI configuration, with a preview of the page; use the TOML editor to
-keep comments, and restart `ryujin run` after saving. Ctrl+1 and Ctrl+2 switch pages, F5 reads the
-cooler again.
+cleanup. **Sensor page** edits the CLI configuration and previews the saved layout. For each line,
+pick a preset from the arrow next to **Sensors** or type an expression such as `cpu+cpu_load` or
+`driver/temp1`. Use **Edit TOML** to keep comments, and restart `ryujin run` after saving.
+Ctrl+1 and Ctrl+2 switch pages, F5 reads the cooler again.
 
 ## Commands
 
